@@ -1,0 +1,86 @@
+//! Structured error types for strict ASN.1 DER/PEM decoding and encoding.
+
+/// Classification of ASN.1 DER, PEM, OID, X.509, and CSR errors.
+pub enum Asn1ErrorKind {
+	InvalidDer
+	NonCanonical
+	TrailingBytes
+	InvalidPem
+	InvalidOid
+	LimitExceeded
+}
+
+def Asn1ErrorKind: Eq {
+	/// Returns true when both error kinds are identical.
+	pub fun Eq(self, other: Asn1ErrorKind) -> Bool {
+		match self {
+			.InvalidDer => match other {
+				.InvalidDer => true
+				_ => false
+			}
+			.NonCanonical => match other {
+				.NonCanonical => true
+				_ => false
+			}
+			.TrailingBytes => match other {
+				.TrailingBytes => true
+				_ => false
+			}
+			.InvalidPem => match other {
+				.InvalidPem => true
+				_ => false
+			}
+			.InvalidOid => match other {
+				.InvalidOid => true
+				_ => false
+			}
+			.LimitExceeded => match other {
+				.LimitExceeded => true
+				_ => false
+			}
+		}
+	}
+}
+
+def Asn1ErrorKind: ToString {
+	/// Returns a stable lowercase label for this error kind.
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidDer => "invalid_der"
+			.NonCanonical => "non_canonical"
+			.TrailingBytes => "trailing_bytes"
+			.InvalidPem => "invalid_pem"
+			.InvalidOid => "invalid_oid"
+			.LimitExceeded => "limit_exceeded"
+		}
+	}
+}
+
+/// Structured error returned by all fallible functions in `asn1`.
+pub struct Asn1Error {
+	pub kind: Asn1ErrorKind
+	pub message: String
+	pub offset: I64 = -1
+}
+
+def Asn1Error {
+	/// Creates a new `Asn1Error` without a specific byte offset.
+	pub fun New(kind: Asn1ErrorKind, message: String) -> Asn1Error {
+		Asn1Error{ kind: kind; message: message; offset: -1 }
+	}
+
+	/// Creates a new `Asn1Error` annotated with a byte offset.
+	pub fun At(kind: Asn1ErrorKind, message: String, offset: I64) -> Asn1Error {
+		Asn1Error{ kind: kind; message: message; offset: offset }
+	}
+}
+
+def Asn1Error: ToString {
+	/// Formats this error as `kind: message` (with `@offset` when non-negative).
+	pub fun ToString(self) -> String {
+		if self.offset >= 0 {
+			return self.kind.ToString() + "@" + self.offset.ToString() + ": " + self.message
+		}
+		self.kind.ToString() + ": " + self.message
+	}
+}

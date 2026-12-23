@@ -1,0 +1,242 @@
+//! Strict RFC 7468 PEM armor encoder and decoder (supports both LF and CRLF line endings).
+
+import std.encoding
+
+fun IsValidPemLabel(label: String) -> Bool {
+	let raw = label.Bytes()
+	let n = raw.Len()
+	if n == 0 || n > 128 { return false }
+	if raw[0] == b'-' || raw[n - 1] == b'-' || raw[0] == b' ' || raw[n - 1] == b' ' {
+		return false
+	}
+	var i: I64 = 0
+	for i < n {
+		let b = raw[i]
+		// Printable ASCII 0x20..=0x7E only.
+		if b < 0x20u8 || b > 0x7Eu8 { return false }
+		// Reject consecutive hyphens or embedded "-----".
+		if b == b'-' && i + 1 < n && raw[i + 1] == b'-' { return false }
+		i += 1
+	}
+	true
+}
+
+fun TrimTrailingCr(line: Slice[U8]) -> Slice[U8] {
+	let n = line.Len()
+	if n > 0 && line[n - 1] == b'\r' { return line[0..n - 1] }
+	line
+}
+
+fun SliceStartsWith(hay: Slice[U8], prefix: Slice[U8]) -> Bool {
+	let pn = prefix.Len()
+	if hay.Len() < pn { return false }
+	var i: I64 = 0
+	for i < pn {
+		if hay[i] != prefix[i] { return false }
+		i += 1
+	}
+	true
+}
+
+fun SliceEndsWith(hay: Slice[U8], suffix: Slice[U8]) -> Bool {
+	let sn = suffix.Len()
+	let hn = hay.Len()
+	if hn < sn { return false }
+	let off = hn - sn
+	var i: I64 = 0
+	for i < sn {
+		if hay[off + i] != suffix[i] { return false }
+		i += 1
+	}
+	true
+}
+
+fun ParseBoundaryLabel(line: Slice[U8], prefix: Slice[U8]) -> ?String {
+	let suffix = b"-----"
+	if !SliceStartsWith(line, prefix) || !SliceEndsWith(line, suffix) {
+		return .None
+	}
+	let start = prefix.Len()
+	let end = line.Len() - suffix.Len()
+	if end <= start { return .None }
+	let label = String.FromBytes(line[start..end])
+	if !IsValidPemLabel(label) { return .None }
+	.Some(label)
+}
+
+fun IsStrictBase64Line(line: Slice[U8]) -> Bool {
+	let n = line.Len()
+	if n == 0 { return false }
+	var i: I64 = 0
+	for i < n {
+		let b = line[i]
+		let ok = b >= b'A' && b <= b'Z' || b >= b'a' && b <= b'z' || b >= b'0' && b <= b'9' || b == b'+' || b == b'/' || b == b'='
+		if !ok { return false }
+		i += 1
+	}
+	true
+}
+
+/// Decodes all PEM blocks from `text` using `limits` as pre-allocation budgets.
+pub fun DecodeAllPemWithLimits(text: String, limits: Asn1Limits) -> List[PemBlock] ! Asn1Error {
+	if limits.maxBytes < 0 {
+		return .Err(Asn1Error.New(.LimitExceeded, "negative maxBytes limit"))
+	}
+	let raw = text.Bytes()
+	let n = raw.Len()
+	// Check for NUL bytes across the entire PEM input (defense against injection/truncation).
+	var scan: I64 = 0
+	for scan < n {
+		if raw[scan] == 0u8 {
+			return .Err(Asn1Error.At(.InvalidPem, "NUL byte in PEM input", scan))
+		}
+		scan += 1
+	}
+	let blocks: List[PemBlock] = []
+	let beginPrefix = b"-----BEGIN "
+	let endPrefix = b"-----END "
+	var pos: I64 = 0
+	var inBlock = false
+	var curLabel = ""
+	var body = List[U8].New()
+	var totalDecoded: I64 = 0
+	for pos < n {
+		let lineStart = pos
+		for pos < n && raw[pos] != b'\n' {
+			pos += 1
+		}
+		let rawLine = raw[lineStart..pos]
+		if pos < n {
+			pos += 1
+		}
+		let line = TrimTrailingCr(rawLine)
+		if !inBlock {
+			match ParseBoundaryLabel(line, beginPrefix) {
+				.Some(label) => {
+					inBlock = true
+					curLabel = label
+					body.Clear()
+				}
+				.None => {
+					// Reject lines containing "-----BEGIN" with malformed boundary/trailing junk.
+					if SliceStartsWith(line, beginPrefix) {
+						return .Err(Asn1Error.At(.InvalidPem, "malformed PEM BEGIN boundary", lineStart))
+					}
+				}
+			}
+		} else {
+			match ParseBoundaryLabel(line, endPrefix) {
+				.Some(endLabel) => {
+					if endLabel != curLabel {
+						return .Err(Asn1Error.At(.InvalidPem, "PEM END label '" + endLabel + "' does not match BEGIN label '" + curLabel + "'", lineStart))
+					}
+					if body.Len() == 0 {
+						return .Err(Asn1Error.At(.InvalidPem, "empty PEM body", lineStart))
+					}
+					// Upper bound on decoded bytes before invoking base64 decoder.
+					let estBytes = body.Len() / 4 * 3
+					if estBytes > limits.maxBytes + 3 || totalDecoded > limits.maxBytes {
+						return .Err(Asn1Error.At(.LimitExceeded, "PEM decoded payload exceeds maxBytes", lineStart))
+					}
+					let bodyStr = String.FromBytes(body.AsSlice())
+					match encoding.Base64Decode(bodyStr) {
+						.Ok(decoded) => {
+							if decoded.Len() > limits.maxBytes - totalDecoded {
+								return .Err(Asn1Error.At(.LimitExceeded, "PEM decoded payload exceeds maxBytes", lineStart))
+							}
+							totalDecoded += decoded.Len()
+							blocks.Push(PemBlock{ label: curLabel; data: decoded })
+						}
+						.Err(e) => {
+							return .Err(Asn1Error.At(.InvalidPem, "invalid PEM base64: " + e.ToString(), lineStart))
+						}
+					}
+					inBlock = false
+					curLabel = ""
+					body.Clear()
+				}
+				.None => {
+					if SliceStartsWith(line, beginPrefix) {
+						return .Err(Asn1Error.At(.InvalidPem, "nested PEM BEGIN before END", lineStart))
+					}
+					if SliceStartsWith(line, endPrefix) {
+						return .Err(Asn1Error.At(.InvalidPem, "malformed PEM END boundary", lineStart))
+					}
+					if !IsStrictBase64Line(line) {
+						return .Err(Asn1Error.At(.InvalidPem, "invalid character or blank line in PEM body", lineStart))
+					}
+					// Budget check before expanding body buffer.
+					// Base64 expands 3 bytes into 4 chars; allow a small padding margin.
+					let maxB64 = (limits.maxBytes / 3 + 2) * 4
+					if line.Len() > maxB64 - body.Len() {
+						return .Err(Asn1Error.At(.LimitExceeded, "PEM body exceeds maxBytes budget", lineStart))
+					}
+					var j: I64 = 0
+					for j < line.Len() {
+						body.Push(line[j])
+						j += 1
+					}
+				}
+			}
+		}
+	}
+	if inBlock {
+		return .Err(Asn1Error.At(.InvalidPem, "unterminated PEM block '" + curLabel + "'", n))
+	}
+	if blocks.Len() == 0 {
+		return .Err(Asn1Error.New(.InvalidPem, "no PEM block found"))
+	}
+	.Ok(blocks)
+}
+
+/// Decodes all PEM blocks from `text` using default `Asn1Limits`.
+pub fun DecodeAllPem(text: String) -> List[PemBlock] ! Asn1Error {
+	DecodeAllPemWithLimits(text, Asn1Limits.Default())
+}
+
+/// Decodes the first PEM block from `text` with explicit budgets.
+/// When `expectedLabel` is non-empty, a label mismatch returns `.InvalidPem`.
+pub fun DecodePemWithLimits(text: String, expectedLabel: String, limits: Asn1Limits) -> PemBlock ! Asn1Error {
+	match DecodeAllPemWithLimits(text, limits) {
+		.Ok(blocks) => {
+			let first = blocks[0]
+			if expectedLabel.Len() > 0 && first.label != expectedLabel {
+				return .Err(Asn1Error.New(.InvalidPem, "PEM label mismatch: expected '" + expectedLabel + "', got '" + first.label + "'"))
+			}
+			.Ok(first)
+		}
+		.Err(e) => .Err(e)
+	}
+}
+
+/// Decodes the first PEM block from `text` using default `Asn1Limits`.
+/// When `expectedLabel` is non-empty, a label mismatch returns `.InvalidPem`.
+pub fun DecodePem(text: String, expectedLabel: String) -> PemBlock ! Asn1Error {
+	DecodePemWithLimits(text, expectedLabel, Asn1Limits.Default())
+}
+
+/// Encodes raw DER bytes as RFC 7468 PEM armor wrapped at 64 characters per line.
+pub fun EncodePem(label: String, der: Slice[U8]) -> String {
+	let b64 = encoding.Base64Encode(der)
+	let raw = b64.Bytes()
+	let n = raw.Len()
+	let lines = (n + 63) / 64
+	let sb = StringBuilder.WithCapacity(label.Len() * 2 + 32 + n + lines)
+	sb.Append("-----BEGIN ")
+	sb.Append(label)
+	sb.Append("-----\n")
+	var pos: I64 = 0
+	for pos < n {
+		var end = pos + 64
+		if end > n {
+			end = n
+		}
+		sb.Append(String.FromBytes(raw[pos..end]))
+		sb.Append("\n")
+		pos = end
+	}
+	sb.Append("-----END ")
+	sb.Append(label)
+	sb.Append("-----\n")
+	sb.Build()
+}

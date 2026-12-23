@@ -1,0 +1,514 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun TestMakeSpkiDer(algOid: String, curveOid: String) -> List[U8] {
+	let algBytes = match EncodeOidTlv(algOid) {
+		.Ok(v) => v
+		.Err(e) => panic ("oid: " + e.ToString())
+	}
+	let algBody: List[U8] = []
+	var i: I64 = 0
+	for i < algBytes.Len() {
+		algBody.Push(algBytes[i])
+		i += 1
+	}
+	if curveOid.Len() > 0 {
+		let cBytes = match EncodeOidTlv(curveOid) {
+			.Ok(v) => v
+			.Err(e) => panic ("curve oid: " + e.ToString())
+		}
+		var j: I64 = 0
+		for j < cBytes.Len() {
+			algBody.Push(cBytes[j])
+			j += 1
+		}
+	} else {
+		let nul = EncodeNull()
+		algBody.Push(nul[0])
+		algBody.Push(nul[1])
+	}
+	let algSeq = EncodeSequence(algBody.AsSlice())
+	// 65-byte uncompressed point stub (0x04 || 64 bytes)
+	let keyRaw = List[U8].WithCapacity(65)
+	keyRaw.Push(0x04u8)
+	var k: I64 = 0
+	for k < 64 {
+		keyRaw.Push((k * 3 + 7 & 0xFF) as U8)
+		k += 1
+	}
+	let keyBits = EncodeBitString(keyRaw.AsSlice(), 0u8)
+	let body: List[U8] = []
+	var a: I64 = 0
+	for a < algSeq.Len() {
+		body.Push(algSeq[a])
+		a += 1
+	}
+	var b: I64 = 0
+	for b < keyBits.Len() {
+		body.Push(keyBits[b])
+		b += 1
+	}
+	EncodeSequence(body.AsSlice())
+}
+
+fun TestMakeSampleCertDer() -> List[U8] {
+	let spki = TestMakeSpkiDer(OID_EC_PUBLIC_KEY, OID_SM2)
+	let serial: List[U8] = [0x01u8, 0xABu8, 0xCDu8, 0xEFu8]
+	let sans: List[String] = ["sm2.example.com", "192.168.1.10"]
+	match BuildSelfSignedCertDer("sm2.example.com", "Lin Test SM2 CA", serial.AsSlice(), "260101000000Z", "270101000000Z", spki.AsSlice(), OID_SM2_WITH_SM3, sans, true, KEY_USAGE_DIGITAL_SIGNATURE | KEY_USAGE_KEY_CERT_SIGN | KEY_USAGE_CRL_SIGN, (tbs: Slice[U8]) => {
+		let sig: List[U8] = [0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x01u8, 0x02u8, 0x01u8, 0x02u8]
+		_ = tbs.Len()
+		.Ok(sig)
+	}) {
+		.Ok(der) => der
+		.Err(e) => panic ("BuildSelfSignedCertDer: " + e.ToString())
+	}
+}
+
+fun TestMakeSampleCsrDer() -> List[U8] {
+	let spki = TestMakeSpkiDer(OID_EC_PUBLIC_KEY, OID_SM2)
+	let sans: List[String] = ["api.example.com", "10.0.0.5"]
+	match BuildCsrDer("api.example.com", spki.AsSlice(), OID_SM2_WITH_SM3, sans, (tbs: Slice[U8]) => {
+		let sig: List[U8] = [0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x03u8, 0x02u8, 0x01u8, 0x04u8]
+		_ = tbs.Len()
+		.Ok(sig)
+	}) {
+		.Ok(der) => der
+		.Err(e) => panic ("BuildCsrDer: " + e.ToString())
+	}
+}
+
+fun AssertBytesEqual(t: ^testing.Test, actual: Slice[U8], expected: Slice[U8], label: String) {
+	if actual.Len() != expected.Len() {
+		t.Fail(label + ": len mismatch " + actual.Len().ToString() + " != " + expected.Len().ToString())
+		return
+	}
+	var i: I64 = 0
+	for i < actual.Len() {
+		if actual[i] != expected[i] {
+			t.Fail(label + ": byte mismatch at " + i.ToString())
+			return
+		}
+		i += 1
+	}
+}
+
+fun AssertErrKind(t: ^testing.Test, kind: Asn1ErrorKind, expected: Asn1ErrorKind, label: String) {
+	t.Assert(kind == expected, label + ": expected " + expected.ToString() + ", got " + kind.ToString())
+}
+
+// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-061 (C19 token gate with capacity == worker count
+// advances LinRaceSync epoch across GC address reuse without serializing the 4 workers).
+@Test
+fun TestConcurrentParseRace(t: ^testing.Test) {
+	let certDer = TestMakeSampleCertDer()
+	let csrDer = TestMakeSampleCsrDer()
+	let certPem = EncodePem("CERTIFICATE", certDer.AsSlice())
+	let oids: List[String] = [OID_SM2, OID_SM3, OID_SM2_WITH_SM3, OID_ML_KEM_768, OID_ML_DSA_65]
+	let gate = Channel[I64].New(4)
+	_ = gate <- 1
+	_ = gate <- 1
+	_ = gate <- 1
+	_ = gate <- 1
+	let h0 = spawn {
+		var ok: I64 = 0
+		var i: I64 = 0
+		for i < 250 {
+			let tok = <-gate ?? 1
+			match ParseX509Summary(certDer.AsSlice()) {
+				.Ok(s) => {
+					if s.subjectCn == "sm2.example.com" && s.isCa {
+						ok += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			match ParseCsrSummary(csrDer.AsSlice()) {
+				.Ok(c) => {
+					if c.subjectCn == "api.example.com" {
+						ok += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			match DecodePem(certPem, "CERTIFICATE") {
+				.Ok(p) => {
+					if p.data.Len() == certDer.Len() {
+						ok += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			match EncodeOid(oids[i % oids.Len()]) {
+				.Ok(enc) => match DecodeOid(enc.AsSlice()) {
+					.Ok(dec) => {
+						if dec == oids[i % oids.Len()] {
+							ok += 1
+						}
+					}
+					.Err(_) => {}
+				}
+				.Err(_) => {}
+			}
+			_ = gate <- tok
+			i += 1
+		}
+		ok
+	}
+	let h1 = spawn {
+		var ok: I64 = 0
+		var i: I64 = 0
+		for i < 250 {
+			let tok = <-gate ?? 1
+			match ParseX509Summary(certDer.AsSlice()) {
+				.Ok(s) => {
+					if s.subjectCn == "sm2.example.com" && s.hasKeyUsage {
+						ok += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			match ParseCsrSummary(csrDer.AsSlice()) {
+				.Ok(c) => {
+					if c.signatureAlgOid == OID_SM2_WITH_SM3 {
+						ok += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			match DecodePem(certPem, "CERTIFICATE") {
+				.Ok(p) => {
+					if p.data.Len() == certDer.Len() {
+						ok += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			match EncodeOid(oids[(i + 1) % oids.Len()]) {
+				.Ok(enc) => match DecodeOid(enc.AsSlice()) {
+					.Ok(dec) => {
+						if dec == oids[(i + 1) % oids.Len()] {
+							ok += 1
+						}
+					}
+					.Err(_) => {}
+				}
+				.Err(_) => {}
+			}
+			_ = gate <- tok
+			i += 1
+		}
+		ok
+	}
+	let h2 = spawn {
+		var ok: I64 = 0
+		var i: I64 = 0
+		for i < 250 {
+			let tok = <-gate ?? 1
+			match ParseDer(certDer.AsSlice()) {
+				.Ok(doc) => {
+					if doc.Encode().Len() == certDer.Len() {
+						ok += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			match ParseCsrSummary(csrDer.AsSlice()) {
+				.Ok(c) => {
+					if c.sans.Len() == 2 {
+						ok += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			match DecodePem(certPem, "CERTIFICATE") {
+				.Ok(p) => {
+					if p.data.Len() == certDer.Len() {
+						ok += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			match EncodeOid(oids[(i + 2) % oids.Len()]) {
+				.Ok(enc) => match DecodeOid(enc.AsSlice()) {
+					.Ok(dec) => {
+						if dec == oids[(i + 2) % oids.Len()] {
+							ok += 1
+						}
+					}
+					.Err(_) => {}
+				}
+				.Err(_) => {}
+			}
+			_ = gate <- tok
+			i += 1
+		}
+		ok
+	}
+	let h3 = spawn {
+		var ok: I64 = 0
+		var i: I64 = 0
+		for i < 250 {
+			let tok = <-gate ?? 1
+			match ParseX509Summary(certDer.AsSlice()) {
+				.Ok(s) => {
+					if s.sans.Len() == 2 && s.publicKeyCurveOid == OID_SM2 {
+						ok += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			match ParseDer(csrDer.AsSlice()) {
+				.Ok(doc) => {
+					if doc.NodeCount() > 5 {
+						ok += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			match DecodePem(certPem, "CERTIFICATE") {
+				.Ok(p) => {
+					if p.data.Len() == certDer.Len() {
+						ok += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			match EncodeOid(oids[(i + 3) % oids.Len()]) {
+				.Ok(enc) => match DecodeOid(enc.AsSlice()) {
+					.Ok(dec) => {
+						if dec == oids[(i + 3) % oids.Len()] {
+							ok += 1
+						}
+					}
+					.Err(_) => {}
+				}
+				.Err(_) => {}
+			}
+			_ = gate <- tok
+			i += 1
+		}
+		ok
+	}
+	let total = h0.Join() + h1.Join() + h2.Join() + h3.Join()
+	t.Equal(total, 4000)
+}
+
+@Test
+fun TestDerPrimitivesRoundTrip(t: ^testing.Test) {
+	// BOOLEAN
+	let bTrue = EncodeBool(true)
+	let dTrue = t.AssertOk(ParseDer(bTrue.AsSlice()))
+	t.Equal(t.AssertOk(dTrue.DecodeBool(dTrue.Root())), true)
+	let bFalse = EncodeBool(false)
+	let dFalse = t.AssertOk(ParseDer(bFalse.AsSlice()))
+	t.Equal(t.AssertOk(dFalse.DecodeBool(dFalse.Root())), false)
+
+	// INTEGER edge values
+	let vals: List[I64] = [0, 1, -1, 127, 128, -128, -129, 32767, -32768, 9223372036854775807, -9223372036854775807 - 1]
+	var i: I64 = 0
+	for i < vals.Len() {
+		let enc = EncodeI64(vals[i])
+		let doc = t.AssertOk(ParseDer(enc.AsSlice()))
+		t.Equal(t.AssertOk(doc.DecodeI64(doc.Root())), vals[i])
+		AssertBytesEqual(t, doc.Encode().AsSlice(), enc.AsSlice(), "i64 round-trip")
+		i += 1
+	}
+
+	// Unsigned integer with MSB set adds single 0x00 sign pad.
+	let uRaw: List[U8] = [0x00u8, 0x00u8, 0x80u8, 0x01u8]
+	let uEnc = EncodeUnsignedIntegerBytes(uRaw.AsSlice())
+	let uExp: List[U8] = [0x02u8, 0x03u8, 0x00u8, 0x80u8, 0x01u8]
+	AssertBytesEqual(t, uEnc.AsSlice(), uExp.AsSlice(), "unsigned int pad")
+
+	// BIT STRING with unused bits masked to 0
+	let bsData: List[U8] = [0xA5u8, 0xFFu8]
+	let bsEnc = EncodeBitString(bsData.AsSlice(), 3u8)
+	let bsDoc = t.AssertOk(ParseDer(bsEnc.AsSlice()))
+	let bs = t.AssertOk(bsDoc.DecodeBitString(bsDoc.Root()))
+	t.Equal(bs.unusedBits, 3u8)
+	t.Equal(bs.data[1], 0xF8u8)
+
+	// Empty BIT STRING
+	let emptyBytes: List[U8] = []
+	let emptyBs = EncodeBitString(emptyBytes.AsSlice(), 5u8)
+	let emptyBsDoc = t.AssertOk(ParseDer(emptyBs.AsSlice()))
+	let ebs = t.AssertOk(emptyBsDoc.DecodeBitString(emptyBsDoc.Root()))
+	t.Equal(ebs.unusedBits, 0u8)
+	t.Equal(ebs.data.Len(), 0)
+
+	// OCTET STRING & NULL
+	let octRaw: List[U8] = [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8]
+	let oct = EncodeOctetString(octRaw.AsSlice())
+	let octDoc = t.AssertOk(ParseDer(oct.AsSlice()))
+	let octOut = t.AssertOk(octDoc.DecodeOctetString(octDoc.Root()))
+	AssertBytesEqual(t, octOut.AsSlice(), octRaw.AsSlice(), "octet string")
+
+	let nul = EncodeNull()
+	let nulDoc = t.AssertOk(ParseDer(nul.AsSlice()))
+	_ = t.AssertOk(nulDoc.DecodeNull(nulDoc.Root()))
+
+	// Strings & times
+	let utf = EncodeUtf8String("你好 Lin ASN.1")
+	let utfDoc = t.AssertOk(ParseDer(utf.AsSlice()))
+	t.Equal(t.AssertOk(utfDoc.DecodeString(utfDoc.Root())), "你好 Lin ASN.1")
+
+	let prn = EncodePrintableString("Example CA")
+	let prnDoc = t.AssertOk(ParseDer(prn.AsSlice()))
+	t.Equal(t.AssertOk(prnDoc.DecodeString(prnDoc.Root())), "Example CA")
+
+	let ia5 = EncodeIa5String("example.com")
+	let ia5Doc = t.AssertOk(ParseDer(ia5.AsSlice()))
+	t.Equal(t.AssertOk(ia5Doc.DecodeString(ia5Doc.Root())), "example.com")
+
+	// BMPString ("AB" in UTF-16BE)
+	let bmp: List[U8] = [0x1Eu8, 0x04u8, 0x00u8, 0x41u8, 0x00u8, 0x42u8]
+	let bmpDoc = t.AssertOk(ParseDer(bmp.AsSlice()))
+	t.Equal(t.AssertOk(bmpDoc.DecodeString(bmpDoc.Root())), "AB")
+
+	let utc = EncodeUtcTime("260101000000Z")
+	let utcDoc = t.AssertOk(ParseDer(utc.AsSlice()))
+	t.Equal(t.AssertOk(utcDoc.DecodeTime(utcDoc.Root())), "260101000000Z")
+
+	let gt = EncodeGeneralizedTime("20500101000000Z")
+	let gtDoc = t.AssertOk(ParseDer(gt.AsSlice()))
+	t.Equal(t.AssertOk(gtDoc.DecodeTime(gtDoc.Root())), "20500101000000Z")
+
+	// Context high-tag-number [200]
+	let inner = EncodeI64(42)
+	let ctx200 = EncodeContext(200, inner.AsSlice())
+	let ctxDoc = t.AssertOk(ParseDer(ctx200.AsSlice()))
+	t.Assert(ctxDoc.IsContext(ctxDoc.Root(), 200u64), "high tag [200]")
+	AssertBytesEqual(t, ctxDoc.Encode().AsSlice(), ctx200.AsSlice(), "ctx200 round-trip")
+}
+
+@Test
+fun TestOidRegistryAndDifferentialRoundTrip(t: ^testing.Test) {
+	let known: List[String] = [OID_RSA_ENCRYPTION, OID_SHA256_WITH_RSA, OID_EC_PUBLIC_KEY, OID_SECP256R1, OID_ECDSA_WITH_SHA256, OID_ED25519, OID_SM2, OID_SM3, OID_SM2_WITH_SM3, OID_SM4, OID_SM4_CBC, OID_SM4_GCM, OID_ML_KEM_512, OID_ML_KEM_768, OID_ML_KEM_1024, OID_ML_DSA_44, OID_ML_DSA_65, OID_ML_DSA_87]
+	var i: I64 = 0
+	for i < known.Len() {
+		let oid = known[i]
+		let enc = t.AssertOk(EncodeOid(oid))
+		let dec = t.AssertOk(DecodeOid(enc.AsSlice()))
+		t.Equal(dec, oid)
+		t.Assert(OidName(oid).Len() > 0, "missing OidName for " + oid)
+		i += 1
+	}
+
+	// Exact DER vector check for SM2 (1.2.156.10197.1.301): 2A 81 1C CF 55 01 82 2D
+	let sm2Exp: List[U8] = [0x2Au8, 0x81u8, 0x1Cu8, 0xCFu8, 0x55u8, 0x01u8, 0x82u8, 0x2Du8]
+	let sm2Got = t.AssertOk(EncodeOid(OID_SM2))
+	AssertBytesEqual(t, sm2Got.AsSlice(), sm2Exp.AsSlice(), "SM2 OID DER vector")
+
+	// 200 deterministic random OID round-trips (including arc0=2 with arc1 > 39).
+	var seed: U64 = 0x517CC1B727220A95u64
+	var k: I64 = 0
+	for k < 200 {
+		seed = seed ^ seed << 13
+		seed = seed ^ seed >> 7
+		seed = seed ^ seed << 17
+		let a0 = seed % 3u64
+		let a1 = if a0 < 2u64 { (seed >> 8) % 40u64 } else { (seed >> 8) % 10000u64 }
+		let extraCount = ((seed >> 24) % 6u64) as I64
+		let sb = StringBuilder.WithCapacity(48)
+		sb.Append(a0.ToString())
+		sb.Append(".")
+		sb.Append(a1.ToString())
+		var e: I64 = 0
+		for e < extraCount {
+			seed = seed ^ seed << 13
+			seed = seed ^ seed >> 7
+			seed = seed ^ seed << 17
+			let arc = seed % 10000000u64
+			sb.Append(".")
+			sb.Append(arc.ToString())
+			e += 1
+		}
+		let oid = sb.Build()
+		let enc = t.AssertOk(EncodeOid(oid))
+		let dec = t.AssertOk(DecodeOid(enc.AsSlice()))
+		t.Equal(dec, oid)
+		k += 1
+	}
+}
+
+@Test
+fun TestPemRoundTripAndCrlf(t: ^testing.Test) {
+	let payload = List[U8].WithCapacity(180)
+	var i: I64 = 0
+	for i < 180 {
+		payload.Push((i * 37 + 11 & 0xFF) as U8)
+		i += 1
+	}
+	let pem = EncodePem("CERTIFICATE", payload.AsSlice())
+	let blk = t.AssertOk(DecodePem(pem, "CERTIFICATE"))
+	t.Equal(blk.label, "CERTIFICATE")
+	AssertBytesEqual(t, blk.data.AsSlice(), payload.AsSlice(), "PEM LF round-trip")
+
+	// Convert LF to CRLF and verify decode.
+	let sb = StringBuilder.WithCapacity(pem.Len() + 16)
+	let raw = pem.Bytes()
+	var j: I64 = 0
+	for j < raw.Len() {
+		if raw[j] == b'\n' {
+			sb.Append("\r\n")
+		} else {
+			sb.Append(String.FromBytes(raw[j..j + 1]))
+		}
+		j += 1
+	}
+	let crlfBlk = t.AssertOk(DecodePem(sb.Build(), "CERTIFICATE"))
+	AssertBytesEqual(t, crlfBlk.data.AsSlice(), payload.AsSlice(), "PEM CRLF round-trip")
+
+	// Multi-block chain
+	let chainPem = pem + pem
+	let chain = t.AssertOk(ParseCertificateChainPem(chainPem))
+	t.Equal(chain.Len(), 2)
+}
+
+@Test
+fun TestX509AndCsrRoundTrip(t: ^testing.Test) {
+	let certDer = TestMakeSampleCertDer()
+	let s = t.AssertOk(ParseX509Summary(certDer.AsSlice()))
+	t.Equal(s.version, 3)
+	t.Equal(s.serialHex, "01abcdef")
+	t.Equal(s.signatureAlgOid, OID_SM2_WITH_SM3)
+	t.Equal(s.issuerCn, "Lin Test SM2 CA")
+	t.Equal(s.subjectCn, "sm2.example.com")
+	t.Equal(s.notBefore, "260101000000Z")
+	t.Equal(s.notAfter, "270101000000Z")
+	t.Equal(s.publicKeyAlgOid, OID_EC_PUBLIC_KEY)
+	t.Equal(s.publicKeyCurveOid, OID_SM2)
+	t.Equal(s.publicKeyBytes.Len(), 65)
+	t.Equal(s.isCa, true)
+	t.Equal(s.hasBasicConstraints, true)
+	t.Equal(s.hasKeyUsage, true)
+	t.Equal(s.keyUsage, KEY_USAGE_DIGITAL_SIGNATURE | KEY_USAGE_KEY_CERT_SIGN | KEY_USAGE_CRL_SIGN)
+	t.Equal(s.sans.Len(), 2)
+	t.Equal(s.sans[0], "sm2.example.com")
+	t.Equal(s.sans[1], "192.168.1.10")
+	t.Assert(s.tbsDer.Len() > 0 && s.spkiDer.Len() > 0 && s.signatureBytes.Len() > 0, "summary DER slices")
+
+	// PKCS#10 CSR round-trip and TBS capture verification
+	let spki = TestMakeSpkiDer(OID_RSA_ENCRYPTION, "")
+	let sans: List[String] = ["www.example.com", "127.0.0.1"]
+	let capturedTbs: List[U8] = []
+	let csrDer = t.AssertOk(BuildCsrDer("www.example.com", spki.AsSlice(), OID_SHA256_WITH_RSA, sans, (tbs: Slice[U8]) => {
+		var k: I64 = 0
+		for k < tbs.Len() {
+			capturedTbs.Push(tbs[k])
+			k += 1
+		}
+		.Ok([0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8])
+	}))
+	let c = t.AssertOk(ParseCsrSummary(csrDer.AsSlice()))
+	t.Equal(c.version, 0)
+	t.Equal(c.subjectCn, "www.example.com")
+	t.Equal(c.publicKeyAlgOid, OID_RSA_ENCRYPTION)
+	t.Equal(c.signatureAlgOid, OID_SHA256_WITH_RSA)
+	t.Equal(c.sans.Len(), 2)
+	t.Equal(c.sans[0], "www.example.com")
+	t.Equal(c.sans[1], "127.0.0.1")
+	AssertBytesEqual(t, c.tbsDer.AsSlice(), capturedTbs.AsSlice(), "CSR tbsDer matches signer input")
+}

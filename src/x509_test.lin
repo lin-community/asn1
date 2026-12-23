@@ -1,0 +1,156 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun TestBuildCertWithRawExts(notBefore: List[U8], notAfter: List[U8], extsBody: List[U8], sigAlgOid: String) -> List[U8] {
+	let spki = TestMakeSpkiDer(OID_EC_PUBLIC_KEY, OID_SM2)
+	let sigAlg = match EncodeAlgorithmIdentifier(sigAlgOid) {
+		.Ok(v) => v
+		.Err(e) => panic ("sigAlg: " + e.ToString())
+	}
+	let name = match EncodeNameWithCn("test.example.com") {
+		.Ok(v) => v
+		.Err(e) => panic ("name: " + e.ToString())
+	}
+	let vInt = EncodeI64(2)
+	let ver = EncodeContext(0, vInt.AsSlice())
+	let serBytes: List[U8] = [0x01u8, 0x02u8]
+	let ser = EncodeUnsignedIntegerBytes(serBytes.AsSlice())
+	let valBody = List[U8].WithCapacity(notBefore.Len() + notAfter.Len())
+	AppendSlice(valBody, notBefore.AsSlice())
+	AppendSlice(valBody, notAfter.AsSlice())
+	let validity = EncodeSequence(valBody.AsSlice())
+	let tbsBody = List[U8].WithCapacity(128 + spki.Len() + extsBody.Len())
+	AppendSlice(tbsBody, ver.AsSlice())
+	AppendSlice(tbsBody, ser.AsSlice())
+	AppendSlice(tbsBody, sigAlg.AsSlice())
+	AppendSlice(tbsBody, name.AsSlice())
+	AppendSlice(tbsBody, validity.AsSlice())
+	AppendSlice(tbsBody, name.AsSlice())
+	AppendSlice(tbsBody, spki.AsSlice())
+	if extsBody.Len() > 0 {
+		let extsSeq = EncodeSequence(extsBody.AsSlice())
+		let extsWrap = EncodeContext(3, extsSeq.AsSlice())
+		AppendSlice(tbsBody, extsWrap.AsSlice())
+	}
+	let tbsDer = EncodeSequence(tbsBody.AsSlice())
+	let sigRaw: List[U8] = [0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x01u8, 0x02u8, 0x01u8, 0x02u8]
+	let sigBits = EncodeBitString(sigRaw.AsSlice(), 0u8)
+	let certBody = List[U8].WithCapacity(tbsDer.Len() + sigAlg.Len() + sigBits.Len())
+	AppendSlice(certBody, tbsDer.AsSlice())
+	AppendSlice(certBody, sigAlg.AsSlice())
+	AppendSlice(certBody, sigBits.AsSlice())
+	EncodeSequence(certBody.AsSlice())
+}
+
+fun TestMakeRawExt(oid: String, valueDer: Slice[U8]) -> List[U8] {
+	let oidTlv = match EncodeOidTlv(oid) {
+		.Ok(v) => v
+		.Err(e) => panic ("ext oid: " + e.ToString())
+	}
+	let oct = EncodeOctetString(valueDer)
+	let body = List[U8].WithCapacity(oidTlv.Len() + oct.Len())
+	AppendSlice(body, oidTlv.AsSlice())
+	AppendSlice(body, oct.AsSlice())
+	EncodeSequence(body.AsSlice())
+}
+
+@Test
+fun TestX509KeyUsageMsbFirstBits(t: ^testing.Test) {
+	// Verify exact Spec 31 D3-1 constant values.
+	t.Equal(KU_DIGITAL_SIGNATURE, 1u32)
+	t.Equal(KU_NON_REPUDIATION, 2u32)
+	t.Equal(KU_KEY_ENCIPHERMENT, 4u32)
+	t.Equal(KU_DATA_ENCIPHERMENT, 8u32)
+	t.Equal(KU_KEY_AGREEMENT, 16u32)
+	t.Equal(KU_KEY_CERT_SIGN, 32u32)
+	t.Equal(KU_CRL_SIGN, 64u32)
+
+	let nb = EncodeUtcTime("260101000000Z")
+	let na = EncodeUtcTime("270101000000Z")
+
+	// Single bit checks MSB-first: 0x80 -> bit 0 (digitalSignature), ..., 0x02 -> bit 6 (cRLSign).
+	let bitBytes: List[U8] = [0x80u8, 0x40u8, 0x20u8, 0x10u8, 0x08u8, 0x04u8, 0x02u8]
+	let unusedCounts: List[U8] = [7u8, 6u8, 5u8, 4u8, 3u8, 2u8, 1u8]
+	let expected: List[U32] = [KU_DIGITAL_SIGNATURE, KU_NON_REPUDIATION, KU_KEY_ENCIPHERMENT, KU_DATA_ENCIPHERMENT, KU_KEY_AGREEMENT, KU_KEY_CERT_SIGN, KU_CRL_SIGN]
+	var i: I64 = 0
+	for i < bitBytes.Len() {
+		let bsRaw: List[U8] = [bitBytes[i]]
+		let kuBitsDer = EncodeBitString(bsRaw.AsSlice(), unusedCounts[i])
+		let ext = TestMakeRawExt(OID_KEY_USAGE, kuBitsDer.AsSlice())
+		let cert = TestBuildCertWithRawExts(nb, na, ext, OID_SM2_WITH_SM3)
+		let summary = t.AssertOk(ParseX509Summary(cert.AsSlice()))
+		t.Equal(summary.hasKeyUsage, true)
+		t.Equal(summary.keyUsageBits, expected[i])
+		t.Equal(summary.keyUsage, expected[i] as I64)
+		i += 1
+	}
+
+	// Combined TLCP enc cert mask: keyEncipherment | dataEncipherment = 0x30 (unused 4).
+	let encRaw: List[U8] = [0x30u8]
+	let encExt = TestMakeRawExt(OID_KEY_USAGE, EncodeBitString(encRaw.AsSlice(), 4u8).AsSlice())
+	let encCert = TestBuildCertWithRawExts(nb, na, encExt, OID_SM2_WITH_SM3)
+	let encSummary = t.AssertOk(ParseX509Summary(encCert.AsSlice()))
+	t.Equal(encSummary.keyUsageBits, KU_KEY_ENCIPHERMENT | KU_DATA_ENCIPHERMENT)
+	t.Equal(encSummary.sigAlgOid, OID_SM2_WITH_SM3)
+	t.Equal(encSummary.signatureAlgOid, OID_SM2_WITH_SM3)
+}
+
+@Test
+fun TestX509SanDnsAndIpsIpv4Ipv6(t: ^testing.Test) {
+	let nb = EncodeUtcTime("260101000000Z")
+	let na = EncodeUtcTime("270101000000Z")
+	let dns1 = EncodeTlv(0x82u8, "a.example.com".Bytes())
+	let dns2 = EncodeTlv(0x82u8, "*.b.example.com".Bytes())
+	let v4Raw: List[U8] = [192u8, 0u8, 2u8, 42u8]
+	let ip4 = EncodeTlv(0x87u8, v4Raw.AsSlice())
+	// 2001:0db8:0000:0000:0000:0000:0000:0001
+	let v6Raw: List[U8] = [0x20u8, 0x01u8, 0x0Du8, 0xB8u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0x01u8]
+	let ip6 = EncodeTlv(0x87u8, v6Raw.AsSlice())
+	let namesBody = List[U8].WithCapacity(64)
+	AppendSlice(namesBody, dns1.AsSlice())
+	AppendSlice(namesBody, ip4.AsSlice())
+	AppendSlice(namesBody, dns2.AsSlice())
+	AppendSlice(namesBody, ip6.AsSlice())
+	let sanSeq = EncodeSequence(namesBody.AsSlice())
+	let sanExt = TestMakeRawExt(OID_SUBJECT_ALT_NAME, sanSeq.AsSlice())
+	let cert = TestBuildCertWithRawExts(nb, na, sanExt, OID_ECDSA_WITH_SHA256)
+	let s = t.AssertOk(ParseX509Summary(cert.AsSlice()))
+	t.Equal(s.sigAlgOid, OID_ECDSA_WITH_SHA256)
+	t.Equal(s.sanDns.Len(), 2)
+	t.Equal(s.sanDns[0], "a.example.com")
+	t.Equal(s.sanDns[1], "*.b.example.com")
+	t.Equal(s.sanIps.Len(), 2)
+	t.Equal(s.sanIps[0], "192.0.2.42")
+	t.Equal(s.sanIps[1], "2001:0db8:0000:0000:0000:0000:0000:0001")
+	t.Equal(s.sans.Len(), 4)
+}
+
+@Test
+fun TestX509ValidityEpochSeconds(t: ^testing.Test) {
+	let emptyExts: List[U8] = []
+
+	// UTCTime: 1970-01-01T00:00:00Z -> 0, 2026-01-01T00:00:00Z -> 1767225600
+	let certUtc = TestBuildCertWithRawExts(EncodeUtcTime("700101000000Z"), EncodeUtcTime("260101000000Z"), emptyExts, OID_SHA256_WITH_RSA)
+	let sUtc = t.AssertOk(ParseX509Summary(certUtc.AsSlice()))
+	t.Equal(sUtc.notBeforeSec, 0)
+	t.Equal(sUtc.notAfterSec, 1767225600)
+	t.Equal(sUtc.sigAlgOid, OID_SHA256_WITH_RSA)
+
+	// UTCTime pre-epoch (YY >= 50 -> 19xx): 1969-12-31T23:59:59Z -> -1
+	let certPre = TestBuildCertWithRawExts(EncodeUtcTime("691231235959Z"), EncodeUtcTime("491231235959Z"), emptyExts, OID_ED25519)
+	let sPre = t.AssertOk(ParseX509Summary(certPre.AsSlice()))
+	t.Equal(sPre.notBeforeSec, -1)
+	t.Equal(sPre.notAfterSec, 2524607999)
+	t.Equal(sPre.sigAlgOid, OID_ED25519)
+
+	// GeneralizedTime: 2050-01-01T00:00:00Z -> 2524608000, leap day 2000-02-29T12:30:45Z -> 951827445
+	let certGen = TestBuildCertWithRawExts(EncodeGeneralizedTime("20000229123045Z"), EncodeGeneralizedTime("20500101000000Z"), emptyExts, OID_SM2_WITH_SM3)
+	let sGen = t.AssertOk(ParseX509Summary(certGen.AsSlice()))
+	t.Equal(sGen.notBeforeSec, 951827445)
+	t.Equal(sGen.notAfterSec, 2524608000)
+
+	// Invalid calendar day rejected (non-leap 2025-02-29)
+	let certBad = TestBuildCertWithRawExts(EncodeUtcTime("250229000000Z"), EncodeUtcTime("270101000000Z"), emptyExts, OID_SM2_WITH_SM3)
+	AssertErrKind(t, t.AssertErr(ParseX509Summary(certBad.AsSlice())).kind, .InvalidDer, "non-leap feb 29")
+}

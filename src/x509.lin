@@ -1,0 +1,359 @@
+//! Strict X.509 v3 certificate summary parser, PEM chain loader, and builder.
+
+import std.encoding
+
+/// Strictly parses an X.509 certificate DER document into `X509Summary` using `limits`.
+pub fun ParseX509SummaryWithLimits(der: Slice[U8], limits: Asn1Limits) -> X509Summary ! Asn1Error {
+	let doc = match ParseDerWithLimits(der, limits) {
+		.Ok(d) => d
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	if !doc.IsSequence(doc.root) {
+		return .Err(Asn1Error.New(.InvalidDer, "X.509 Certificate must be SEQUENCE"))
+	}
+	let top = doc.Children(doc.root)
+	if top.Len() != 3 {
+		return .Err(Asn1Error.New(.InvalidDer, "X.509 Certificate must contain 3 elements"))
+	}
+	let tbsId = top[0]
+	let sigAlgId = top[1]
+	let sigValId = top[2]
+	if !doc.IsSequence(tbsId) {
+		return .Err(Asn1Error.New(.InvalidDer, "TBSCertificate must be SEQUENCE"))
+	}
+	let sigAlg = match ParseAlgId(doc, sigAlgId) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let sigAlgOid = sigAlg.oid
+	let sigBits = match doc.DecodeBitString(sigValId) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let tbsParts = doc.Children(tbsId)
+	if tbsParts.Len() < 6 {
+		return .Err(Asn1Error.New(.InvalidDer, "TBSCertificate has too few fields"))
+	}
+	var idx: I64 = 0
+	var version: I64 = 1
+	if doc.IsContext(tbsParts[0], 0u64) {
+		let vChildren = doc.Children(tbsParts[0])
+		if vChildren.Len() != 1 {
+			return .Err(Asn1Error.New(.InvalidDer, "X.509 version wrapper must have 1 child"))
+		}
+		let rawVer = match doc.DecodeI64(vChildren[0]) {
+			.Ok(v) => v
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+		if rawVer < 0 || rawVer > 2 {
+			return .Err(Asn1Error.New(.InvalidDer, "unsupported X.509 version: " + rawVer.ToString()))
+		}
+		version = rawVer + 1
+		idx = 1
+	}
+	if tbsParts.Len() - idx < 6 {
+		return .Err(Asn1Error.New(.InvalidDer, "TBSCertificate missing required fields"))
+	}
+	let serialBytes = match doc.DecodeIntegerBytes(tbsParts[idx]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let serialHex = encoding.HexEncode(serialBytes.AsSlice())
+	// Skip tbs signature AlgorithmIdentifier (idx + 1)
+	let issuerCn = match ExtractCnFromName(doc, tbsParts[idx + 2]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let validityId = tbsParts[idx + 3]
+	if !doc.IsSequence(validityId) {
+		return .Err(Asn1Error.New(.InvalidDer, "X.509 Validity must be SEQUENCE"))
+	}
+	let valParts = doc.Children(validityId)
+	if valParts.Len() != 2 {
+		return .Err(Asn1Error.New(.InvalidDer, "X.509 Validity must contain notBefore and notAfter"))
+	}
+	let notBefore = match doc.DecodeTime(valParts[0]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let notAfter = match doc.DecodeTime(valParts[1]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let nbIsGen = doc.nodes[valParts[0] as I64].tagNumber == 24u64
+	let naIsGen = doc.nodes[valParts[1] as I64].tagNumber == 24u64
+	let notBeforeSec = match ParseAsn1TimeToEpochSec(notBefore, nbIsGen) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let notAfterSec = match ParseAsn1TimeToEpochSec(notAfter, naIsGen) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let subjectCn = match ExtractCnFromName(doc, tbsParts[idx + 4]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let spkiId = tbsParts[idx + 5]
+	if !doc.IsSequence(spkiId) {
+		return .Err(Asn1Error.New(.InvalidDer, "SubjectPublicKeyInfo must be SEQUENCE"))
+	}
+	let spkiParts = doc.Children(spkiId)
+	if spkiParts.Len() != 2 {
+		return .Err(Asn1Error.New(.InvalidDer, "SubjectPublicKeyInfo must contain 2 fields"))
+	}
+	let pubAlg = match ParseAlgId(doc, spkiParts[0]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let pubAlgOid = pubAlg.oid
+	let pubCurveOid = pubAlg.paramOid
+	let pubBits = match doc.DecodeBitString(spkiParts[1]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let sans: List[String] = []
+	let sanDns: List[String] = []
+	let sanIps: List[String] = []
+	var keyUsage: I64 = 0
+	var hasKeyUsage = false
+	var isCa = false
+	var hasBasicConstraints = false
+	var ei = idx + 6
+	for ei < tbsParts.Len() {
+		let optId = tbsParts[ei]
+		if doc.IsContext(optId, 3u64) {
+			let extSeqs = doc.Children(optId)
+			if extSeqs.Len() != 1 || !doc.IsSequence(extSeqs[0]) {
+				return .Err(Asn1Error.New(.InvalidDer, "X.509 extensions [3] must wrap SEQUENCE"))
+			}
+			let exts = doc.Children(extSeqs[0])
+			var xi: I64 = 0
+			for xi < exts.Len() {
+				let extId = exts[xi]
+				if !doc.IsSequence(extId) {
+					return .Err(Asn1Error.New(.InvalidDer, "X.509 Extension must be SEQUENCE"))
+				}
+				let ep = doc.Children(extId)
+				if ep.Len() < 2 || ep.Len() > 3 {
+					return .Err(Asn1Error.New(.InvalidDer, "X.509 Extension must have 2 or 3 fields"))
+				}
+				let extOid = match doc.DecodeOid(ep[0]) {
+					.Ok(v) => v
+					.Err(e) => {
+						return .Err(e)
+					}
+				}
+				let valIdx: I64 = if ep.Len() == 3 { 2 } else { 1 }
+				let extOct = match doc.DecodeOctetString(ep[valIdx]) {
+					.Ok(v) => v
+					.Err(e) => {
+						return .Err(e)
+					}
+				}
+				if extOid == OID_SUBJECT_ALT_NAME {
+					match ParseSanValueTyped(extOct.AsSlice(), limits, sans, sanDns, sanIps) {
+						.Ok(_) => {}
+						.Err(e) => {
+							return .Err(e)
+						}
+					}
+				} else if extOid == OID_KEY_USAGE {
+					match ParseKeyUsageBits(extOct.AsSlice(), limits) {
+						.Ok(ku) => {
+							keyUsage = ku
+							hasKeyUsage = true
+						}
+						.Err(e) => {
+							return .Err(e)
+						}
+					}
+				} else if extOid == OID_BASIC_CONSTRAINTS {
+					match ParseBasicConstraintsIsCa(extOct.AsSlice(), limits) {
+						.Ok(ca) => {
+							isCa = ca
+							hasBasicConstraints = true
+						}
+						.Err(e) => {
+							return .Err(e)
+						}
+					}
+				}
+				xi += 1
+			}
+		}
+		ei += 1
+	}
+	.Ok(X509Summary{
+		version: version
+		serialHex: serialHex
+		signatureAlgOid: sigAlgOid
+		sigAlgOid: sigAlgOid
+		issuerCn: issuerCn
+		subjectCn: subjectCn
+		notBefore: notBefore
+		notAfter: notAfter
+		notBeforeSec: notBeforeSec
+		notAfterSec: notAfterSec
+		publicKeyAlgOid: pubAlgOid
+		publicKeyCurveOid: pubCurveOid
+		publicKeyBytes: pubBits.data
+		spkiDer: doc.EncodeNode(spkiId)
+		tbsDer: doc.EncodeNode(tbsId)
+		signatureBytes: sigBits.data
+		sans: sans
+		sanDns: sanDns
+		sanIps: sanIps
+		keyUsage: keyUsage
+		keyUsageBits: keyUsage as U32
+		hasKeyUsage: hasKeyUsage
+		isCa: isCa
+		hasBasicConstraints: hasBasicConstraints
+	})
+}
+
+/// Strictly parses an X.509 certificate DER document using default `Asn1Limits`.
+pub fun ParseX509Summary(der: Slice[U8]) -> X509Summary ! Asn1Error {
+	ParseX509SummaryWithLimits(der, Asn1Limits.Default())
+}
+
+/// Decodes a PEM-encoded certificate chain (`CERTIFICATE` blocks only) into DER byte lists.
+pub fun ParseCertificateChainPem(pem: String) -> List[List[U8]] ! Asn1Error {
+	let blocks = match DecodeAllPem(pem) {
+		.Ok(b) => b
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let out = List[List[U8]].WithCapacity(blocks.Len())
+	var i: I64 = 0
+	for i < blocks.Len() {
+		let blk = blocks[i]
+		if blk.label != "CERTIFICATE" {
+			return .Err(Asn1Error.New(.InvalidPem, "expected CERTIFICATE block in chain, got '" + blk.label + "'"))
+		}
+		out.Push(blk.data)
+		i += 1
+	}
+	.Ok(out)
+}
+
+/// Builds a strict DER X.509 v3 certificate with an injected signer callback (Sans-IO).
+pub fun BuildSelfSignedCertDer(subjectCn: String, issuerCn: String, serial: Slice[U8], notBefore: String, notAfter: String, spkiDer: Slice[U8], sigAlgOid: String, sans: List[String], isCa: Bool, keyUsage: I64, signFn: (Slice[U8]) -> List[U8] ! String) -> List[U8] ! Asn1Error {
+	let spkiDoc = match ParseDer(spkiDer) {
+		.Ok(d) => d
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	if !spkiDoc.IsSequence(spkiDoc.root) {
+		return .Err(Asn1Error.New(.InvalidDer, "spkiDer must be a DER SEQUENCE"))
+	}
+	let sigAlg = match EncodeAlgorithmIdentifier(sigAlgOid) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let issuer = match EncodeNameWithCn(issuerCn) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let subject = match EncodeNameWithCn(subjectCn) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let vInt = EncodeI64(2)
+	let ver = EncodeContext(0, vInt.AsSlice())
+	let ser = EncodeUnsignedIntegerBytes(serial)
+	let nb = if notBefore.Len() == 13 { EncodeUtcTime(notBefore) } else { EncodeGeneralizedTime(notBefore) }
+	let na = if notAfter.Len() == 13 { EncodeUtcTime(notAfter) } else { EncodeGeneralizedTime(notAfter) }
+	let valBody = List[U8].WithCapacity(nb.Len() + na.Len())
+	AppendSlice(valBody, nb.AsSlice())
+	AppendSlice(valBody, na.AsSlice())
+	let validity = EncodeSequence(valBody.AsSlice())
+	let extsBody = List[U8].WithCapacity(64)
+	if isCa {
+		let bc = match EncodeBasicConstraintsExtension(true) {
+			.Ok(v) => v
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+		AppendSlice(extsBody, bc.AsSlice())
+	}
+	if keyUsage != 0 {
+		let ku = match EncodeKeyUsageExtension(keyUsage) {
+			.Ok(v) => v
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+		AppendSlice(extsBody, ku.AsSlice())
+	}
+	if sans.Len() > 0 {
+		let se = match EncodeSanExtension(sans) {
+			.Ok(v) => v
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+		AppendSlice(extsBody, se.AsSlice())
+	}
+	let tbsBody = List[U8].WithCapacity(128 + spkiDer.Len() + extsBody.Len())
+	AppendSlice(tbsBody, ver.AsSlice())
+	AppendSlice(tbsBody, ser.AsSlice())
+	AppendSlice(tbsBody, sigAlg.AsSlice())
+	AppendSlice(tbsBody, issuer.AsSlice())
+	AppendSlice(tbsBody, validity.AsSlice())
+	AppendSlice(tbsBody, subject.AsSlice())
+	AppendSlice(tbsBody, spkiDer)
+	if extsBody.Len() > 0 {
+		let extsSeq = EncodeSequence(extsBody.AsSlice())
+		let extsWrap = EncodeContext(3, extsSeq.AsSlice())
+		AppendSlice(tbsBody, extsWrap.AsSlice())
+	}
+	let tbsDer = EncodeSequence(tbsBody.AsSlice())
+	let sigRaw = match signFn(tbsDer.AsSlice()) {
+		.Ok(s) => s
+		.Err(msg) => {
+			return .Err(Asn1Error.New(.InvalidDer, "certificate sign callback failed: " + msg))
+		}
+	}
+	let sigBits = EncodeBitString(sigRaw.AsSlice(), 0u8)
+	let certBody = List[U8].WithCapacity(tbsDer.Len() + sigAlg.Len() + sigBits.Len())
+	AppendSlice(certBody, tbsDer.AsSlice())
+	AppendSlice(certBody, sigAlg.AsSlice())
+	AppendSlice(certBody, sigBits.AsSlice())
+	.Ok(EncodeSequence(certBody.AsSlice()))
+}

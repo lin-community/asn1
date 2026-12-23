@@ -1,0 +1,487 @@
+//! Shared X.509 / PKCS#10 Distinguished Name, AlgorithmIdentifier, and extension helpers.
+
+import std.encoding
+
+struct AlgId {
+	oid: String
+	paramOid: String
+}
+
+fun FormatIpv4(b: Slice[U8]) -> String {
+	(b[0] as I64).ToString() + "." + (b[1] as I64).ToString() + "." + (b[2] as I64).ToString() + "." + (b[3] as I64).ToString()
+}
+
+fun FormatIpv6Hex(b: Slice[U8]) -> String {
+	let sb = StringBuilder.WithCapacity(39)
+	var i: I64 = 0
+	for i < 16 {
+		if i > 0 {
+			sb.Append(":")
+		}
+		sb.Append(encoding.HexEncode(b[i..i + 2]))
+		i += 2
+	}
+	sb.Build()
+}
+
+fun TryParseIpv4(s: String) -> ?List[U8] {
+	let raw = s.Bytes()
+	let n = raw.Len()
+	if n < 7 || n > 15 { return .None }
+	let out = List[U8].WithCapacity(4)
+	var i: I64 = 0
+	var parts: I64 = 0
+	for i < n {
+		let start = i
+		var val: I64 = 0
+		for i < n && raw[i] != b'.' {
+			let ch = raw[i]
+			if ch < b'0' || ch > b'9' { return .None }
+			if i == start + 1 && raw[start] == b'0' { return .None }
+			val = val * 10 + (ch - b'0') as I64
+			if val > 255 { return .None }
+			i += 1
+		}
+		if i == start { return .None }
+		out.Push(val as U8)
+		parts += 1
+		if i < n {
+			i += 1
+			if i == n { return .None }
+		}
+	}
+	if parts != 4 { return .None }
+	.Some(out)
+}
+
+fun EncodeNameWithCn(cn: String) -> List[U8] ! Asn1Error {
+	let cnOid = match EncodeOidTlv(OID_COMMON_NAME) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let atvBody = List[U8].WithCapacity(cnOid.Len() + cn.Len() + 6)
+	AppendSlice(atvBody, cnOid.AsSlice())
+	let cnVal = EncodeUtf8String(cn)
+	AppendSlice(atvBody, cnVal.AsSlice())
+	let atv = EncodeSequence(atvBody.AsSlice())
+	let rdn = EncodeSet(atv.AsSlice())
+	.Ok(EncodeSequence(rdn.AsSlice()))
+}
+
+fun EncodeAlgorithmIdentifier(algOid: String) -> List[U8] ! Asn1Error {
+	let oidTlv = match EncodeOidTlv(algOid) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let body = List[U8].WithCapacity(oidTlv.Len() + 2)
+	AppendSlice(body, oidTlv.AsSlice())
+	if OidUsesNullParams(algOid) {
+		let nul = EncodeNull()
+		AppendSlice(body, nul.AsSlice())
+	}
+	.Ok(EncodeSequence(body.AsSlice()))
+}
+
+fun EncodeSanExtension(sans: List[String]) -> List[U8] ! Asn1Error {
+	let namesBody = List[U8].WithCapacity(sans.Len() * 24)
+	var i: I64 = 0
+	for i < sans.Len() {
+		let entry = sans[i]
+		match TryParseIpv4(entry) {
+			.Some(ipBytes) => {
+				// iPAddress [7] IMPLICIT OCTET STRING
+				let gn = EncodeTlv(0x87u8, ipBytes.AsSlice())
+				AppendSlice(namesBody, gn.AsSlice())
+			}
+			.None => {
+				// dNSName [2] IMPLICIT IA5String
+				let gn = EncodeTlv(0x82u8, entry.Bytes())
+				AppendSlice(namesBody, gn.AsSlice())
+			}
+		}
+		i += 1
+	}
+	let extVal = EncodeSequence(namesBody.AsSlice())
+	let oidTlv = match EncodeOidTlv(OID_SUBJECT_ALT_NAME) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let extBody = List[U8].WithCapacity(oidTlv.Len() + extVal.Len() + 8)
+	AppendSlice(extBody, oidTlv.AsSlice())
+	let oct = EncodeOctetString(extVal.AsSlice())
+	AppendSlice(extBody, oct.AsSlice())
+	.Ok(EncodeSequence(extBody.AsSlice()))
+}
+
+fun EncodeKeyUsageExtension(keyUsage: I64) -> List[U8] ! Asn1Error {
+	let masked = keyUsage & 0x1FF
+	var bytes = List[U8].WithCapacity(2)
+	var b0: U8 = 0u8
+	if masked & KEY_USAGE_DIGITAL_SIGNATURE != 0 {
+		b0 = b0 | 0x80u8
+	}
+	if masked & KEY_USAGE_CONTENT_COMMITMENT != 0 {
+		b0 = b0 | 0x40u8
+	}
+	if masked & KEY_USAGE_KEY_ENCIPHERMENT != 0 {
+		b0 = b0 | 0x20u8
+	}
+	if masked & KEY_USAGE_DATA_ENCIPHERMENT != 0 {
+		b0 = b0 | 0x10u8
+	}
+	if masked & KEY_USAGE_KEY_AGREEMENT != 0 {
+		b0 = b0 | 0x08u8
+	}
+	if masked & KEY_USAGE_KEY_CERT_SIGN != 0 {
+		b0 = b0 | 0x04u8
+	}
+	if masked & KEY_USAGE_CRL_SIGN != 0 {
+		b0 = b0 | 0x02u8
+	}
+	if masked & KEY_USAGE_ENCIPHER_ONLY != 0 {
+		b0 = b0 | 0x01u8
+	}
+	bytes.Push(b0)
+	var lastByte = b0
+	if masked & KEY_USAGE_DECIPHER_ONLY != 0 {
+		let b1: U8 = 0x80u8
+		bytes.Push(b1)
+		lastByte = b1
+	}
+	var unused: U8 = 0u8
+	if lastByte != 0u8 {
+		var tmp = lastByte
+		for tmp & 1u8 == 0u8 && unused < 7u8 {
+			unused += 1u8
+			tmp = tmp >> 1
+		}
+	}
+	let bits = EncodeBitString(bytes.AsSlice(), unused)
+	let oidTlv = match EncodeOidTlv(OID_KEY_USAGE) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let extBody = List[U8].WithCapacity(oidTlv.Len() + bits.Len() + 12)
+	AppendSlice(extBody, oidTlv.AsSlice())
+	let crit = EncodeBool(true)
+	AppendSlice(extBody, crit.AsSlice())
+	let oct = EncodeOctetString(bits.AsSlice())
+	AppendSlice(extBody, oct.AsSlice())
+	.Ok(EncodeSequence(extBody.AsSlice()))
+}
+
+fun EncodeBasicConstraintsExtension(isCa: Bool) -> List[U8] ! Asn1Error {
+	let bcBody = List[U8].WithCapacity(3)
+	if isCa {
+		let b = EncodeBool(true)
+		AppendSlice(bcBody, b.AsSlice())
+	}
+	let bcVal = EncodeSequence(bcBody.AsSlice())
+	let oidTlv = match EncodeOidTlv(OID_BASIC_CONSTRAINTS) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let extBody = List[U8].WithCapacity(oidTlv.Len() + bcVal.Len() + 12)
+	AppendSlice(extBody, oidTlv.AsSlice())
+	if isCa {
+		let crit = EncodeBool(true)
+		AppendSlice(extBody, crit.AsSlice())
+	}
+	let oct = EncodeOctetString(bcVal.AsSlice())
+	AppendSlice(extBody, oct.AsSlice())
+	.Ok(EncodeSequence(extBody.AsSlice()))
+}
+
+fun ExtractCnFromName(doc: DerDoc, nameNode: NodeId) -> String ! Asn1Error {
+	if !doc.IsSequence(nameNode) {
+		return .Err(Asn1Error.New(.InvalidDer, "X.509 Name must be SEQUENCE"))
+	}
+	let rdns = doc.Children(nameNode)
+	var i: I64 = 0
+	for i < rdns.Len() {
+		let rdn = rdns[i]
+		let atvs = doc.Children(rdn)
+		var j: I64 = 0
+		for j < atvs.Len() {
+			let atv = atvs[j]
+			if !doc.IsSequence(atv) {
+				j += 1
+				continue
+			}
+			let pair = doc.Children(atv)
+			if pair.Len() >= 2 {
+				match doc.DecodeOid(pair[0]) {
+					.Ok(oid) => {
+						if oid == OID_COMMON_NAME { return doc.DecodeString(pair[1]) }
+					}
+					.Err(_) => {}
+				}
+			}
+			j += 1
+		}
+		i += 1
+	}
+	.Ok("")
+}
+
+fun ParseAlgId(doc: DerDoc, node: NodeId) -> AlgId ! Asn1Error {
+	if !doc.IsSequence(node) {
+		return .Err(Asn1Error.New(.InvalidDer, "AlgorithmIdentifier must be SEQUENCE"))
+	}
+	let parts = doc.Children(node)
+	if parts.Len() < 1 {
+		return .Err(Asn1Error.New(.InvalidDer, "AlgorithmIdentifier missing OID"))
+	}
+	let oid = match doc.DecodeOid(parts[0]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	var paramOid = ""
+	if parts.Len() >= 2 {
+		let pn = doc.nodes[parts[1] as I64]
+		if pn.tagClass == TAG_CLASS_UNIVERSAL && !pn.constructed && pn.tagNumber == 6u64 {
+			match doc.DecodeOid(parts[1]) {
+				.Ok(v) => {
+					paramOid = v
+				}
+				.Err(e) => {
+					return .Err(e)
+				}
+			}
+		}
+	}
+	.Ok(AlgId{ oid: oid; paramOid: paramOid })
+}
+
+fun ParseSanValueTyped(extDer: Slice[U8], limits: Asn1Limits, allDst: List[String], dnsDst: List[String], ipDst: List[String]) -> Unit ! Asn1Error {
+	let subDoc = match ParseDerWithLimits(extDer, limits) {
+		.Ok(d) => d
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	if !subDoc.IsSequence(subDoc.root) {
+		return .Err(Asn1Error.New(.InvalidDer, "SAN extension value must be SEQUENCE"))
+	}
+	let entries = subDoc.Children(subDoc.root)
+	var i: I64 = 0
+	for i < entries.Len() {
+		let eid = entries[i]
+		let en = subDoc.nodes[eid as I64]
+		if en.tagClass == TAG_CLASS_CONTEXT && !en.constructed {
+			if en.tagNumber == 2u64 {
+				let dns = String.FromBytes(subDoc.Content(eid))
+				allDst.Push(dns)
+				dnsDst.Push(dns)
+			} else if en.tagNumber == 7u64 {
+				let ip = subDoc.Content(eid)
+				if ip.Len() == 4 {
+					let s = FormatIpv4(ip)
+					allDst.Push(s)
+					ipDst.Push(s)
+				} else if ip.Len() == 16 {
+					let s = FormatIpv6Hex(ip)
+					allDst.Push(s)
+					ipDst.Push(s)
+				}
+			}
+		}
+		i += 1
+	}
+	.Ok(.())
+}
+
+fun ParseSanValue(extDer: Slice[U8], limits: Asn1Limits, dst: List[String]) -> Unit ! Asn1Error {
+	let dnsScratch: List[String] = []
+	let ipScratch: List[String] = []
+	ParseSanValueTyped(extDer, limits, dst, dnsScratch, ipScratch)
+}
+
+fun ParseAsciiDigits(raw: Slice[U8], start: I64, count: I64) -> I64 ! Asn1Error {
+	var val: I64 = 0
+	var i: I64 = 0
+	for i < count {
+		let ch = raw[start + i]
+		if ch < b'0' || ch > b'9' {
+			return .Err(Asn1Error.New(.InvalidDer, "ASN.1 time contains non-digit character"))
+		}
+		val = val * 10 + (ch - b'0') as I64
+		i += 1
+	}
+	.Ok(val)
+}
+
+fun IsLeapYear(y: I64) -> Bool {
+	y % 4 == 0 && y % 100 != 0 || y % 400 == 0
+}
+
+fun DaysInMonth(y: I64, m: I64) -> I64 {
+	if m == 2 { return if IsLeapYear(y) { 29 } else { 28 } }
+	if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+	31
+}
+
+/// Converts a proleptic Gregorian date to days since 1970-01-01 (Howard Hinnant's algorithm).
+fun DaysFromCivil(year: I64, month: I64, day: I64) -> I64 {
+	let y = if month <= 2 { year - 1 } else { year }
+	let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+	let yoe = y - era * 400
+	let mp = if month > 2 { month - 3 } else { month + 9 }
+	let doy = (153 * mp + 2) / 5 + day - 1
+	let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+	era * 146097 + doe - 719468
+}
+
+/// Strictly converts DER `UTCTime` (`YYMMDDHHMMSSZ`) or `GeneralizedTime` (`YYYYMMDDHHMMSSZ`) to Unix epoch seconds.
+fun ParseAsn1TimeToEpochSec(s: String, isGeneralized: Bool) -> I64 ! Asn1Error {
+	let raw = s.Bytes()
+	let expectedLen: I64 = if isGeneralized { 15 } else { 13 }
+	if raw.Len() != expectedLen || raw[expectedLen - 1] != b'Z' {
+		return .Err(Asn1Error.New(.InvalidDer, "invalid ASN.1 DER time format: " + s))
+	}
+	let year = if isGeneralized {
+		match ParseAsciiDigits(raw, 0, 4) {
+			.Ok(v) => v
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+	} else {
+		let yy = match ParseAsciiDigits(raw, 0, 2) {
+			.Ok(v) => v
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+		// RFC 5280 §4.1.2.5.1: 00..49 -> 2000..2049, 50..99 -> 1950..1999.
+		if yy >= 50 {
+			1900 + yy
+		} else {
+			2000 + yy
+		}
+	}
+	let off: I64 = if isGeneralized { 4 } else { 2 }
+	let month = match ParseAsciiDigits(raw, off, 2) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let day = match ParseAsciiDigits(raw, off + 2, 2) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let hour = match ParseAsciiDigits(raw, off + 4, 2) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let minute = match ParseAsciiDigits(raw, off + 6, 2) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let second = match ParseAsciiDigits(raw, off + 8, 2) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	if month < 1 || month > 12 {
+		return .Err(Asn1Error.New(.InvalidDer, "ASN.1 time month out of range: " + s))
+	}
+	let maxDay = DaysInMonth(year, month)
+	if day < 1 || day > maxDay {
+		return .Err(Asn1Error.New(.InvalidDer, "ASN.1 time day out of range: " + s))
+	}
+	if hour > 23 || minute > 59 || second > 59 {
+		return .Err(Asn1Error.New(.InvalidDer, "ASN.1 time clock out of range: " + s))
+	}
+	let days = DaysFromCivil(year, month, day)
+	.Ok(days * 86400 + hour * 3600 + minute * 60 + second)
+}
+
+fun ParseKeyUsageBits(extDer: Slice[U8], limits: Asn1Limits) -> I64 ! Asn1Error {
+	let subDoc = match ParseDerWithLimits(extDer, limits) {
+		.Ok(d) => d
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let bs = match subDoc.DecodeBitString(subDoc.root) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	var mask: I64 = 0
+	if bs.data.Len() >= 1 {
+		let b0 = bs.data[0]
+		if b0 & 0x80u8 != 0u8 {
+			mask = mask | KEY_USAGE_DIGITAL_SIGNATURE
+		}
+		if b0 & 0x40u8 != 0u8 {
+			mask = mask | KEY_USAGE_CONTENT_COMMITMENT
+		}
+		if b0 & 0x20u8 != 0u8 {
+			mask = mask | KEY_USAGE_KEY_ENCIPHERMENT
+		}
+		if b0 & 0x10u8 != 0u8 {
+			mask = mask | KEY_USAGE_DATA_ENCIPHERMENT
+		}
+		if b0 & 0x08u8 != 0u8 {
+			mask = mask | KEY_USAGE_KEY_AGREEMENT
+		}
+		if b0 & 0x04u8 != 0u8 {
+			mask = mask | KEY_USAGE_KEY_CERT_SIGN
+		}
+		if b0 & 0x02u8 != 0u8 {
+			mask = mask | KEY_USAGE_CRL_SIGN
+		}
+		if b0 & 0x01u8 != 0u8 {
+			mask = mask | KEY_USAGE_ENCIPHER_ONLY
+		}
+	}
+	if bs.data.Len() >= 2 {
+		let b1 = bs.data[1]
+		if b1 & 0x80u8 != 0u8 {
+			mask = mask | KEY_USAGE_DECIPHER_ONLY
+		}
+	}
+	.Ok(mask)
+}
+
+fun ParseBasicConstraintsIsCa(extDer: Slice[U8], limits: Asn1Limits) -> Bool ! Asn1Error {
+	let subDoc = match ParseDerWithLimits(extDer, limits) {
+		.Ok(d) => d
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	if !subDoc.IsSequence(subDoc.root) {
+		return .Err(Asn1Error.New(.InvalidDer, "basicConstraints must be SEQUENCE"))
+	}
+	let children = subDoc.Children(subDoc.root)
+	if children.Len() == 0 { return .Ok(false) }
+	let first = subDoc.nodes[children[0] as I64]
+	if first.tagClass == TAG_CLASS_UNIVERSAL && !first.constructed && first.tagNumber == 1u64 {
+		return subDoc.DecodeBool(children[0])
+	}
+	.Ok(false)
+}

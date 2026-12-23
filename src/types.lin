@@ -1,0 +1,134 @@
+//! Core Flat-Arena TLV data structures, limits, and X.509/CSR summary types.
+
+/// Flat-arena node index inside a `DerDoc`.
+pub type NodeId = I32
+
+/// Sentinel value indicating no node.
+pub const INVALID_NODE: NodeId = -1i32
+
+// Universal ASN.1 tag numbers (constructed bit omitted except for SEQUENCE/SET helpers).
+pub const TAG_BOOLEAN: U8 = 0x01u8
+pub const TAG_INTEGER: U8 = 0x02u8
+pub const TAG_BIT_STRING: U8 = 0x03u8
+pub const TAG_OCTET_STRING: U8 = 0x04u8
+pub const TAG_NULL: U8 = 0x05u8
+pub const TAG_OID: U8 = 0x06u8
+pub const TAG_UTF8_STRING: U8 = 0x0Cu8
+pub const TAG_SEQUENCE: U8 = 0x30u8
+pub const TAG_SET: U8 = 0x31u8
+pub const TAG_PRINTABLE_STRING: U8 = 0x13u8
+pub const TAG_T61_STRING: U8 = 0x14u8
+pub const TAG_IA5_STRING: U8 = 0x16u8
+pub const TAG_UTC_TIME: U8 = 0x17u8
+pub const TAG_GENERALIZED_TIME: U8 = 0x18u8
+pub const TAG_BMP_STRING: U8 = 0x1Eu8
+
+// Tag class masks (high two bits of the first identifier octet).
+pub const TAG_CLASS_UNIVERSAL: U8 = 0x00u8
+pub const TAG_CLASS_APPLICATION: U8 = 0x40u8
+pub const TAG_CLASS_CONTEXT: U8 = 0x80u8
+pub const TAG_CLASS_PRIVATE: U8 = 0xC0u8
+pub const TAG_CONSTRUCTED: U8 = 0x20u8
+
+// RFC 5280 KeyUsage bitmask constants (DER BIT STRING MSB-first decoding: bit 0 -> KU_DIGITAL_SIGNATURE = 1u32).
+pub const KU_DIGITAL_SIGNATURE: U32 = 1u32
+pub const KU_NON_REPUDIATION: U32 = 2u32
+pub const KU_KEY_ENCIPHERMENT: U32 = 4u32
+pub const KU_DATA_ENCIPHERMENT: U32 = 8u32
+pub const KU_KEY_AGREEMENT: U32 = 16u32
+pub const KU_KEY_CERT_SIGN: U32 = 32u32
+pub const KU_CRL_SIGN: U32 = 64u32
+
+// Legacy I64 RFC 5280 KeyUsage bit flags (mapped in bit-string order, bit 0 = digitalSignature).
+pub const KEY_USAGE_DIGITAL_SIGNATURE: I64 = 1 << 0
+pub const KEY_USAGE_CONTENT_COMMITMENT: I64 = 1 << 1
+pub const KEY_USAGE_KEY_ENCIPHERMENT: I64 = 1 << 2
+pub const KEY_USAGE_DATA_ENCIPHERMENT: I64 = 1 << 3
+pub const KEY_USAGE_KEY_AGREEMENT: I64 = 1 << 4
+pub const KEY_USAGE_KEY_CERT_SIGN: I64 = 1 << 5
+pub const KEY_USAGE_CRL_SIGN: I64 = 1 << 6
+pub const KEY_USAGE_ENCIPHER_ONLY: I64 = 1 << 7
+pub const KEY_USAGE_DECIPHER_ONLY: I64 = 1 << 8
+
+/// Hard pre-allocation and traversal budgets for untrusted DER/PEM inputs.
+pub struct Asn1Limits {
+	pub maxBytes: I64 = 1048576
+	pub maxDepth: I64 = 64
+	pub maxNodes: I64 = 65536
+}
+
+def Asn1Limits {
+	/// Returns default strict budgets (`1 MiB`, depth `64`, `65,536` nodes).
+	pub fun Default() -> Asn1Limits {
+		Asn1Limits{}
+	}
+}
+
+/// A single TLV node stored inside a `DerDoc` flat arena.
+pub struct DerNode {
+	pub tagClass: U8
+	pub constructed: Bool
+	pub tagNumber: U64
+	pub rawTag: U8
+	pub headerStart: I64
+	pub contentStart: I64
+	pub contentEnd: I64
+	pub firstChild: NodeId
+	pub nextSibling: NodeId
+	pub childCount: I32
+	pub depth: I32
+}
+
+/// Parsed, strictly canonical ASN.1 DER document backed by a flat node arena.
+pub struct DerDoc {
+	pub bytes: List[U8]
+	pub nodes: List[DerNode]
+	pub root: NodeId
+}
+
+/// Decoded PEM armor block with its ASCII label and DER payload bytes.
+pub struct PemBlock {
+	pub label: String
+	pub data: List[U8]
+}
+
+/// Parsed summary of an X.509 certificate (suitable for inspection, TLS/TLCP, and ACME).
+pub struct X509Summary {
+	pub version: I64
+	pub serialHex: String
+	pub signatureAlgOid: String
+	pub sigAlgOid: String
+	pub issuerCn: String
+	pub subjectCn: String
+	pub notBefore: String
+	pub notAfter: String
+	pub notBeforeSec: I64
+	pub notAfterSec: I64
+	pub publicKeyAlgOid: String
+	pub publicKeyCurveOid: String
+	pub publicKeyBytes: List[U8]
+	pub spkiDer: List[U8]
+	pub tbsDer: List[U8]
+	pub signatureBytes: List[U8]
+	pub sans: List[String]
+	pub sanDns: List[String]
+	pub sanIps: List[String]
+	pub keyUsage: I64
+	pub keyUsageBits: U32
+	pub hasKeyUsage: Bool
+	pub isCa: Bool
+	pub hasBasicConstraints: Bool
+}
+
+/// Parsed summary of a PKCS#10 Certification Signing Request (CSR).
+pub struct CsrSummary {
+	pub version: I64
+	pub subjectCn: String
+	pub publicKeyAlgOid: String
+	pub publicKeyCurveOid: String
+	pub spkiDer: List[U8]
+	pub signatureAlgOid: String
+	pub signatureBytes: List[U8]
+	pub tbsDer: List[U8]
+	pub sans: List[String]
+}

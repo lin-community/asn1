@@ -1,0 +1,230 @@
+//! Strict Sans-IO PKCS#10 Certification Signing Request (CSR) builder and parser.
+
+fun AppendBytesTo(dst: List[U8], src: Slice[U8]) {
+	var i: I64 = 0
+	for i < src.Len() {
+		dst.Push(src[i])
+		i += 1
+	}
+}
+
+/// Builds a strict DER-encoded PKCS#10 CSR using an injected signing callback.
+///
+/// The callback receives the DER-encoded `CertificationRequestInfo` (TBS bytes)
+/// and returns the raw signature bytes (e.g., RSA PKCS#1 v1.5, ECDSA DER, Ed25519,
+/// or SM2 DER signature).
+pub fun BuildCsrDer(subjectCn: String, spkiDer: Slice[U8], sigAlgOid: String, sans: List[String], signFn: (Slice[U8]) -> List[U8] ! String) -> List[U8] ! Asn1Error {
+	// Strictly validate that spkiDer is a canonical DER SEQUENCE with no trailing bytes.
+	let spkiDoc = match ParseDer(spkiDer) {
+		.Ok(d) => d
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	if !spkiDoc.IsSequence(spkiDoc.root) {
+		return .Err(Asn1Error.New(.InvalidDer, "spkiDer must be a DER SEQUENCE"))
+	}
+	let sigAlg = match EncodeAlgorithmIdentifier(sigAlgOid) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let ver = EncodeI64(0)
+	let subject = match EncodeNameWithCn(subjectCn) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let attrsBody = List[U8].WithCapacity(64)
+	if sans.Len() > 0 {
+		let sanExt = match EncodeSanExtension(sans) {
+			.Ok(v) => v
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+		let extsSeq = EncodeSequence(sanExt.AsSlice())
+		let reqOid = match EncodeOidTlv(OID_EXTENSION_REQUEST) {
+			.Ok(v) => v
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+		let attrValSet = EncodeSet(extsSeq.AsSlice())
+		let attrBody = List[U8].WithCapacity(reqOid.Len() + attrValSet.Len())
+		AppendBytesTo(attrBody, reqOid.AsSlice())
+		AppendBytesTo(attrBody, attrValSet.AsSlice())
+		let attrSeq = EncodeSequence(attrBody.AsSlice())
+		AppendBytesTo(attrsBody, attrSeq.AsSlice())
+	}
+	let attrsCtx = EncodeContext(0, attrsBody.AsSlice())
+	let criBody = List[U8].WithCapacity(ver.Len() + subject.Len() + spkiDer.Len() + attrsCtx.Len())
+	AppendBytesTo(criBody, ver.AsSlice())
+	AppendBytesTo(criBody, subject.AsSlice())
+	AppendBytesTo(criBody, spkiDer)
+	AppendBytesTo(criBody, attrsCtx.AsSlice())
+	let criDer = EncodeSequence(criBody.AsSlice())
+	let sigRaw = match signFn(criDer.AsSlice()) {
+		.Ok(s) => s
+		.Err(msg) => {
+			return .Err(Asn1Error.New(.InvalidDer, "CSR sign callback failed: " + msg))
+		}
+	}
+	let sigBits = EncodeBitString(sigRaw.AsSlice(), 0u8)
+	let csrBody = List[U8].WithCapacity(criDer.Len() + sigAlg.Len() + sigBits.Len())
+	AppendBytesTo(csrBody, criDer.AsSlice())
+	AppendBytesTo(csrBody, sigAlg.AsSlice())
+	AppendBytesTo(csrBody, sigBits.AsSlice())
+	.Ok(EncodeSequence(csrBody.AsSlice()))
+}
+
+/// Strictly parses a DER-encoded PKCS#10 CSR into `CsrSummary`.
+pub fun ParseCsrSummaryWithLimits(der: Slice[U8], limits: Asn1Limits) -> CsrSummary ! Asn1Error {
+	let doc = match ParseDerWithLimits(der, limits) {
+		.Ok(d) => d
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	if !doc.IsSequence(doc.root) {
+		return .Err(Asn1Error.New(.InvalidDer, "PKCS#10 CSR must be SEQUENCE"))
+	}
+	let top = doc.Children(doc.root)
+	if top.Len() != 3 {
+		return .Err(Asn1Error.New(.InvalidDer, "PKCS#10 CSR must contain 3 elements"))
+	}
+	let criId = top[0]
+	if !doc.IsSequence(criId) {
+		return .Err(Asn1Error.New(.InvalidDer, "CertificationRequestInfo must be SEQUENCE"))
+	}
+	let sigAlg = match ParseAlgId(doc, top[1]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let sigAlgOid = sigAlg.oid
+	let sigBits = match doc.DecodeBitString(top[2]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let criParts = doc.Children(criId)
+	if criParts.Len() < 4 {
+		return .Err(Asn1Error.New(.InvalidDer, "CertificationRequestInfo must contain 4 fields"))
+	}
+	let version = match doc.DecodeI64(criParts[0]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	if version != 0 {
+		return .Err(Asn1Error.New(.InvalidDer, "PKCS#10 CSR version must be 0"))
+	}
+	let subjectCn = match ExtractCnFromName(doc, criParts[1]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let spkiId = criParts[2]
+	if !doc.IsSequence(spkiId) {
+		return .Err(Asn1Error.New(.InvalidDer, "CSR SubjectPublicKeyInfo must be SEQUENCE"))
+	}
+	let spkiParts = doc.Children(spkiId)
+	if spkiParts.Len() != 2 {
+		return .Err(Asn1Error.New(.InvalidDer, "CSR SubjectPublicKeyInfo must contain 2 fields"))
+	}
+	let pubAlg = match ParseAlgId(doc, spkiParts[0]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	let pubAlgOid = pubAlg.oid
+	let pubCurveOid = pubAlg.paramOid
+	let sans: List[String] = []
+	let attrsId = criParts[3]
+	if !doc.IsContext(attrsId, 0u64) {
+		return .Err(Asn1Error.New(.InvalidDer, "CSR attributes must be tagged [0]"))
+	}
+	let attrs = doc.Children(attrsId)
+	var ai: I64 = 0
+	for ai < attrs.Len() {
+		let attr = attrs[ai]
+		if !doc.IsSequence(attr) {
+			ai += 1
+			continue
+		}
+		let ap = doc.Children(attr)
+		if ap.Len() != 2 {
+			ai += 1
+			continue
+		}
+		let aOid = match doc.DecodeOid(ap[0]) {
+			.Ok(v) => v
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+		if aOid == OID_EXTENSION_REQUEST {
+			let setItems = doc.Children(ap[1])
+			var si: I64 = 0
+			for si < setItems.Len() {
+				if doc.IsSequence(setItems[si]) {
+					let exts = doc.Children(setItems[si])
+					var xi: I64 = 0
+					for xi < exts.Len() {
+						let ep = doc.Children(exts[xi])
+						if ep.Len() >= 2 {
+							let extOid = match doc.DecodeOid(ep[0]) {
+								.Ok(v) => v
+								.Err(e) => {
+									return .Err(e)
+								}
+							}
+							if extOid == OID_SUBJECT_ALT_NAME {
+								let valIdx: I64 = if ep.Len() == 3 { 2 } else { 1 }
+								let oct = match doc.DecodeOctetString(ep[valIdx]) {
+									.Ok(v) => v
+									.Err(e) => {
+										return .Err(e)
+									}
+								}
+								match ParseSanValue(oct.AsSlice(), limits, sans) {
+									.Ok(_) => {}
+									.Err(e) => {
+										return .Err(e)
+									}
+								}
+							}
+						}
+						xi += 1
+					}
+				}
+				si += 1
+			}
+		}
+		ai += 1
+	}
+	.Ok(CsrSummary{
+		version: version
+		subjectCn: subjectCn
+		publicKeyAlgOid: pubAlgOid
+		publicKeyCurveOid: pubCurveOid
+		spkiDer: doc.EncodeNode(spkiId)
+		signatureAlgOid: sigAlgOid
+		signatureBytes: sigBits.data
+		tbsDer: doc.EncodeNode(criId)
+		sans: sans
+	})
+}
+
+/// Strictly parses a DER-encoded PKCS#10 CSR using default `Asn1Limits`.
+pub fun ParseCsrSummary(der: Slice[U8]) -> CsrSummary ! Asn1Error {
+	ParseCsrSummaryWithLimits(der, Asn1Limits.Default())
+}

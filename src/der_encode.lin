@@ -1,0 +1,187 @@
+//! Canonical ASN.1 DER encoding helpers.
+
+fun AppendSlice(dst: List[U8], src: Slice[U8]) {
+	let n = src.Len()
+	var i: I64 = 0
+	for i < n {
+		dst.Push(src[i])
+		i += 1
+	}
+}
+
+/// Appends the canonical DER length encoding of `length` to `dst`.
+pub fun AppendDerLength(dst: List[U8], length: I64) {
+	if length < 128 {
+		dst.Push(length as U8)
+		return
+	}
+	var tmp = List[U8].WithCapacity(8)
+	var v = length as U64
+	for v > 0u64 {
+		tmp.Push((v & 0xFFu64) as U8)
+		v = v >> 8
+	}
+	dst.Push((0x80 | tmp.Len()) as U8)
+	var i = tmp.Len() - 1
+	for i >= 0 {
+		dst.Push(tmp[i])
+		i -= 1
+	}
+}
+
+/// Encodes a single-octet tag and content slice as a canonical DER TLV.
+pub fun EncodeTlv(tag: U8, content: Slice[U8]) -> List[U8] {
+	let out = List[U8].WithCapacity(content.Len() + 10)
+	out.Push(tag)
+	AppendDerLength(out, content.Len())
+	AppendSlice(out, content)
+	out
+}
+
+/// Encodes a universal `SEQUENCE` (`0x30`) wrapping `content`.
+pub fun EncodeSequence(content: Slice[U8]) -> List[U8] {
+	EncodeTlv(TAG_SEQUENCE, content)
+}
+
+/// Encodes a universal `SET` (`0x31`) wrapping `content`.
+pub fun EncodeSet(content: Slice[U8]) -> List[U8] {
+	EncodeTlv(TAG_SET, content)
+}
+
+/// Encodes a context-specific constructed tag `[tagNum]` wrapping `content`.
+pub fun EncodeContext(tagNum: I64, content: Slice[U8]) -> List[U8] {
+	let out = List[U8].WithCapacity(content.Len() + 12)
+	if tagNum >= 0 && tagNum < 31 {
+		out.Push(TAG_CLASS_CONTEXT | TAG_CONSTRUCTED | tagNum as U8)
+	} else {
+		out.Push(TAG_CLASS_CONTEXT | TAG_CONSTRUCTED | 0x1Fu8)
+		var tmp = List[U8].WithCapacity(10)
+		var v = tagNum as U64
+		tmp.Push((v & 0x7Fu64) as U8)
+		v = v >> 7
+		for v > 0u64 {
+			tmp.Push((v & 0x7Fu64 | 0x80u64) as U8)
+			v = v >> 7
+		}
+		var i = tmp.Len() - 1
+		for i >= 0 {
+			out.Push(tmp[i])
+			i -= 1
+		}
+	}
+	AppendDerLength(out, content.Len())
+	AppendSlice(out, content)
+	out
+}
+
+/// Encodes a DER `BOOLEAN` (`0xFF` for true, `0x00` for false).
+pub fun EncodeBool(v: Bool) -> List[U8] {
+	let b: U8 = if v { 0xFFu8 } else { 0x00u8 }
+	[TAG_BOOLEAN, 1u8, b]
+}
+
+/// Encodes a DER `NULL` (`0x05 0x00`).
+pub fun EncodeNull() -> List[U8] {
+	[TAG_NULL, 0u8]
+}
+
+/// Encodes a signed two's-complement big-endian byte sequence as a minimal DER `INTEGER`.
+pub fun EncodeSignedIntegerBytes(raw: Slice[U8]) -> List[U8] {
+	let n = raw.Len()
+	if n == 0 { return [TAG_INTEGER, 1u8, 0u8] }
+	var start: I64 = 0
+	for start + 1 < n {
+		let b0 = raw[start]
+		let b1 = raw[start + 1]
+		if b0 == 0x00u8 && b1 & 0x80u8 == 0u8 || b0 == 0xFFu8 && b1 & 0x80u8 != 0u8 {
+			start += 1
+		} else {
+			break
+		}
+	}
+	EncodeTlv(TAG_INTEGER, raw[start..n])
+}
+
+/// Encodes an unsigned big-endian magnitude byte slice as a minimal positive DER `INTEGER`.
+pub fun EncodeUnsignedIntegerBytes(raw: Slice[U8]) -> List[U8] {
+	let n = raw.Len()
+	var start: I64 = 0
+	for start < n && raw[start] == 0u8 {
+		start += 1
+	}
+	if start == n { return [TAG_INTEGER, 1u8, 0u8] }
+	let needPad = raw[start] & 0x80u8 != 0u8
+	let len = n - start + (if needPad { 1 } else { 0 })
+	let out = List[U8].WithCapacity(len + 10)
+	out.Push(TAG_INTEGER)
+	AppendDerLength(out, len)
+	if needPad {
+		out.Push(0u8)
+	}
+	AppendSlice(out, raw[start..n])
+	out
+}
+
+/// Encodes an `I64` as a canonical minimal DER `INTEGER`.
+pub fun EncodeI64(value: I64) -> List[U8] {
+	let buf = List[U8].WithCapacity(8)
+	let u = value as U64
+	var shift: I64 = 56
+	for shift >= 0 {
+		buf.Push((u >> shift as U64 & 0xFFu64) as U8)
+		shift -= 8
+	}
+	EncodeSignedIntegerBytes(buf.AsSlice())
+}
+
+/// Encodes a DER `BIT STRING` with `unusedBits` in `0..=7`. Unused trailing bits are masked to zero.
+pub fun EncodeBitString(data: Slice[U8], unusedBits: U8) -> List[U8] {
+	let n = data.Len()
+	let out = List[U8].WithCapacity(n + 11)
+	out.Push(TAG_BIT_STRING)
+	AppendDerLength(out, n + 1)
+	if n == 0 {
+		out.Push(0u8)
+		return out
+	}
+	let u = if unusedBits > 7u8 { 7u8 } else { unusedBits }
+	out.Push(u)
+	var i: I64 = 0
+	for i < n - 1 {
+		out.Push(data[i])
+		i += 1
+	}
+	let mask = 0xFFu8 << u
+	out.Push(data[n - 1] & mask)
+	out
+}
+
+/// Encodes a DER `OCTET STRING`.
+pub fun EncodeOctetString(data: Slice[U8]) -> List[U8] {
+	EncodeTlv(TAG_OCTET_STRING, data)
+}
+
+/// Encodes a DER `UTF8String`.
+pub fun EncodeUtf8String(s: String) -> List[U8] {
+	EncodeTlv(TAG_UTF8_STRING, s.Bytes())
+}
+
+/// Encodes a DER `PrintableString`.
+pub fun EncodePrintableString(s: String) -> List[U8] {
+	EncodeTlv(TAG_PRINTABLE_STRING, s.Bytes())
+}
+
+/// Encodes a DER `IA5String`.
+pub fun EncodeIa5String(s: String) -> List[U8] {
+	EncodeTlv(TAG_IA5_STRING, s.Bytes())
+}
+
+/// Encodes a DER `UTCTime` (`YYMMDDHHMMSSZ`).
+pub fun EncodeUtcTime(s: String) -> List[U8] {
+	EncodeTlv(TAG_UTC_TIME, s.Bytes())
+}
+
+/// Encodes a DER `GeneralizedTime` (`YYYYMMDDHHMMSSZ`).
+pub fun EncodeGeneralizedTime(s: String) -> List[U8] {
+	EncodeTlv(TAG_GENERALIZED_TIME, s.Bytes())
+}
