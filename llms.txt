@@ -1,0 +1,167 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+Strict Sans-IO PKCS#10 Certification Signing Request (CSR) builder and parser.
+- `pub fun BuildCsrDer(subjectCn: String, spkiDer: Slice[U8], sigAlgOid: String, sans: List[String], signFn: Func(Slice[U8])->Result[List[U8],String]) -> Result[List[U8],Asn1Error]` — Builds a strict DER-encoded PKCS#10 CSR using an injected signing callback.
+- `pub fun ParseCsrSummaryWithLimits(der: Slice[U8], limits: Asn1Limits) -> Result[CsrSummary,Asn1Error]` — Strictly parses a DER-encoded PKCS#10 CSR into `CsrSummary`.
+- `pub fun ParseCsrSummary(der: Slice[U8]) -> Result[CsrSummary,Asn1Error]` — Strictly parses a DER-encoded PKCS#10 CSR using default `Asn1Limits`.
+- `pub struct DerBitString { pub unusedBits: U8 pub data: List[U8] }` — Decoded DER `BIT STRING` value preserving unused trailing bit count (`0..=7`).
+- `pub fun ParseDerWithLimits(data: Slice[U8], limits: Asn1Limits) -> Result[DerDoc,Asn1Error]` — Strictly parses a DER-encoded byte slice into a flat-arena `DerDoc` using `limits`.
+- `pub fun ParseDer(data: Slice[U8]) -> Result[DerDoc,Asn1Error]` — Strictly parses a DER-encoded byte slice using default `Asn1Limits`.
+- `pub fun DerDoc.NodeCount(self) -> I64` — Returns the number of TLV nodes stored in the arena.
+- `pub fun DerDoc.Root(self) -> NodeId` — Returns the root node identifier.
+- `pub fun DerDoc.Node(self, id: NodeId) -> Option[DerNode]` — Returns the `DerNode` for `id`, or `.None` if out of bounds.
+- `pub fun DerDoc.Content(self, id: NodeId) -> Slice[U8]` — Returns the zero-copy content byte slice of node `id`.
+- `pub fun DerDoc.FullBytes(self, id: NodeId) -> Slice[U8]` — Returns the zero-copy full TLV byte slice (tag + length + content) of node `id`.
+- `pub fun DerDoc.Encode(self) -> List[U8]` — Returns a fresh copy of the full canonical DER encoding of the document.
+- `pub fun DerDoc.EncodeNode(self, id: NodeId) -> List[U8]` — Returns a fresh copy of the full DER TLV encoding of node `id`.
+- `pub fun DerDoc.Children(self, id: NodeId) -> List[NodeId]` — Returns the direct child node identifiers of node `id`.
+- `pub fun DerDoc.ChildAt(self, id: NodeId, index: I64) -> Option[NodeId]` — Returns the `index`-th direct child of `id`, or `.None`.
+- `pub fun DerDoc.IsContext(self, id: NodeId, num: U64) -> Bool` — Returns true when node `id` is a context-specific tag `[num]`.
+- `pub fun DerDoc.IsSequence(self, id: NodeId) -> Bool` — Returns true when node `id` is a universal `SEQUENCE`.
+- `pub fun DerDoc.DecodeBool(self, id: NodeId) -> Result[Bool,Asn1Error]` — Decodes a universal `BOOLEAN` node.
+- `pub fun DerDoc.DecodeI64(self, id: NodeId) -> Result[I64,Asn1Error]` — Decodes a universal `INTEGER` node as an `I64`.
+- `pub fun DerDoc.DecodeIntegerBytes(self, id: NodeId) -> Result[List[U8],Asn1Error]` — Decodes a universal `INTEGER` node as raw minimal two's-complement bytes.
+- `pub fun DerDoc.DecodeBitString(self, id: NodeId) -> Result[DerBitString,Asn1Error]` — Decodes a universal `BIT STRING` node into unused bit count and payload bytes.
+- `pub fun DerDoc.DecodeOctetString(self, id: NodeId) -> Result[List[U8],Asn1Error]` — Decodes a universal `OCTET STRING` node into owned bytes.
+- `pub fun DerDoc.DecodeNull(self, id: NodeId) -> Result[Unit,Asn1Error]` — Validates that node `id` is a universal `NULL`.
+- `pub fun DerDoc.DecodeOid(self, id: NodeId) -> Result[String,Asn1Error]` — Decodes a universal `OBJECT IDENTIFIER` node into dotted string notation.
+- `pub fun DerDoc.DecodeString(self, id: NodeId) -> Result[String,Asn1Error]` — Decodes a DER string node (`UTF8String`, `PrintableString`, `T61String`, `IA5String`, `BMPString`).
+- `pub fun DerDoc.DecodeTime(self, id: NodeId) -> Result[String,Asn1Error]` — Decodes a `UTCTime` or `GeneralizedTime` node into its raw ASCII timestamp string.
+- `pub fun AppendDerLength(dst: List[U8], length: I64)` — Appends the canonical DER length encoding of `length` to `dst`.
+- `pub fun EncodeTlv(tag: U8, content: Slice[U8]) -> List[U8]` — Encodes a single-octet tag and content slice as a canonical DER TLV.
+- `pub fun EncodeSequence(content: Slice[U8]) -> List[U8]` — Encodes a universal `SEQUENCE` (`0x30`) wrapping `content`.
+- `pub fun EncodeSet(content: Slice[U8]) -> List[U8]` — Encodes a universal `SET` (`0x31`) wrapping `content`.
+- `pub fun EncodeContext(tagNum: I64, content: Slice[U8]) -> List[U8]` — Encodes a context-specific constructed tag `[tagNum]` wrapping `content`.
+- `pub fun EncodeBool(v: Bool) -> List[U8]` — Encodes a DER `BOOLEAN` (`0xFF` for true, `0x00` for false).
+- `pub fun EncodeNull() -> List[U8]` — Encodes a DER `NULL` (`0x05 0x00`).
+- `pub fun EncodeSignedIntegerBytes(raw: Slice[U8]) -> List[U8]` — Encodes a signed two's-complement big-endian byte sequence as a minimal DER `INTEGER`.
+- `pub fun EncodeUnsignedIntegerBytes(raw: Slice[U8]) -> List[U8]` — Encodes an unsigned big-endian magnitude byte slice as a minimal positive DER `INTEGER`.
+- `pub fun EncodeI64(value: I64) -> List[U8]` — Encodes an `I64` as a canonical minimal DER `INTEGER`.
+- `pub fun EncodeBitString(data: Slice[U8], unusedBits: U8) -> List[U8]` — Encodes a DER `BIT STRING` with `unusedBits` in `0..=7`. Unused trailing bits are masked to zero.
+- `pub fun EncodeOctetString(data: Slice[U8]) -> List[U8]` — Encodes a DER `OCTET STRING`.
+- `pub fun EncodeUtf8String(s: String) -> List[U8]` — Encodes a DER `UTF8String`.
+- `pub fun EncodePrintableString(s: String) -> List[U8]` — Encodes a DER `PrintableString`.
+- `pub fun EncodeIa5String(s: String) -> List[U8]` — Encodes a DER `IA5String`.
+- `pub fun EncodeUtcTime(s: String) -> List[U8]` — Encodes a DER `UTCTime` (`YYMMDDHHMMSSZ`).
+- `pub fun EncodeGeneralizedTime(s: String) -> List[U8]` — Encodes a DER `GeneralizedTime` (`YYYYMMDDHHMMSSZ`).
+- `pub enum Asn1ErrorKind { InvalidDer NonCanonical TrailingBytes InvalidPem InvalidOid LimitExceeded }` — Classification of ASN.1 DER, PEM, OID, X.509, and CSR errors.
+- `pub fun Asn1ErrorKind.Eq(self, other: Asn1ErrorKind) -> Bool` — Returns true when both error kinds are identical.
+- `pub fun Asn1ErrorKind.ToString(self) -> String` — Returns a stable lowercase label for this error kind.
+- `pub struct Asn1Error { pub kind: Asn1ErrorKind pub message: String pub offset: I64 }` — Structured error returned by all fallible functions in `asn1`.
+- `pub fun Asn1Error.New(kind: Asn1ErrorKind, message: String) -> Asn1Error` — Creates a new `Asn1Error` without a specific byte offset.
+- `pub fun Asn1Error.At(kind: Asn1ErrorKind, message: String, offset: I64) -> Asn1Error` — Creates a new `Asn1Error` annotated with a byte offset.
+- `pub fun Asn1Error.ToString(self) -> String` — Formats this error as `kind: message` (with `@offset` when non-negative).
+- `pub const OID_RSA_ENCRYPTION: String`
+- `pub const OID_SHA256_WITH_RSA: String`
+- `pub const OID_SHA384_WITH_RSA: String`
+- `pub const OID_SHA512_WITH_RSA: String`
+- `pub const OID_EC_PUBLIC_KEY: String`
+- `pub const OID_SECP256R1: String`
+- `pub const OID_SECP384R1: String`
+- `pub const OID_SECP521R1: String`
+- `pub const OID_ECDSA_WITH_SHA256: String`
+- `pub const OID_ECDSA_WITH_SHA384: String`
+- `pub const OID_ECDSA_WITH_SHA512: String`
+- `pub const OID_ED25519: String`
+- `pub const OID_X25519: String`
+- `pub const OID_SM2: String`
+- `pub const OID_SM3: String`
+- `pub const OID_SM2_WITH_SM3: String`
+- `pub const OID_SM4: String`
+- `pub const OID_SM4_CBC: String`
+- `pub const OID_SM4_GCM: String`
+- `pub const OID_ML_KEM_512: String`
+- `pub const OID_ML_KEM_768: String`
+- `pub const OID_ML_KEM_1024: String`
+- `pub const OID_ML_DSA_44: String`
+- `pub const OID_ML_DSA_65: String`
+- `pub const OID_ML_DSA_87: String`
+- `pub const OID_SHA256: String`
+- `pub const OID_SHA384: String`
+- `pub const OID_SHA512: String`
+- `pub const OID_COMMON_NAME: String`
+- `pub const OID_COUNTRY: String`
+- `pub const OID_LOCALITY: String`
+- `pub const OID_STATE_OR_PROVINCE: String`
+- `pub const OID_ORGANIZATION: String`
+- `pub const OID_ORG_UNIT: String`
+- `pub const OID_KEY_USAGE: String`
+- `pub const OID_SUBJECT_ALT_NAME: String`
+- `pub const OID_BASIC_CONSTRAINTS: String`
+- `pub const OID_EXT_KEY_USAGE: String`
+- `pub const OID_EXTENSION_REQUEST: String`
+- `pub fun OidName(oid: String) -> String` — Returns a short human-readable name for a well-known OID, or `""` if unknown.
+- `pub fun OidUsesNullParams(oid: String) -> Bool` — Returns true when the signature algorithm OID conventionally carries an explicit DER `NULL` parameter.
+- `pub fun EncodeOid(oid: String) -> Result[List[U8],Asn1Error]` — Strictly validates and encodes a dotted OID string into DER content bytes (without tag/length).
+- `pub fun EncodeOidTlv(oid: String) -> Result[List[U8],Asn1Error]` — Encodes a dotted OID string as a full DER `OBJECT IDENTIFIER` TLV (`0x06 len content`).
+- `pub fun ValidateOidContent(content: Slice[U8], baseOffset: I64) -> Result[Unit,Asn1Error]` — Validates DER `OBJECT IDENTIFIER` content bytes without allocating a string.
+- `pub fun DecodeOid(content: Slice[U8]) -> Result[String,Asn1Error]` — Strictly decodes DER `OBJECT IDENTIFIER` content bytes (without tag/length) into dotted notation.
+- `pub fun DecodeAllPemWithLimits(text: String, limits: Asn1Limits) -> Result[List[PemBlock],Asn1Error]` — Decodes all PEM blocks from `text` using `limits` as pre-allocation budgets.
+- `pub fun DecodeAllPem(text: String) -> Result[List[PemBlock],Asn1Error]` — Decodes all PEM blocks from `text` using default `Asn1Limits`.
+- `pub fun DecodePemWithLimits(text: String, expectedLabel: String, limits: Asn1Limits) -> Result[PemBlock,Asn1Error]` — Decodes the first PEM block from `text` with explicit budgets.
+- `pub fun DecodePem(text: String, expectedLabel: String) -> Result[PemBlock,Asn1Error]` — Decodes the first PEM block from `text` using default `Asn1Limits`.
+- `pub fun EncodePem(label: String, der: Slice[U8]) -> String` — Encodes raw DER bytes as RFC 7468 PEM armor wrapped at 64 characters per line.
+- `pub type NodeId = I32` — Flat-arena node index inside a `DerDoc`.
+- `pub const INVALID_NODE: NodeId` — Sentinel value indicating no node.
+- `pub const TAG_BOOLEAN: U8` — Sentinel value indicating no node.
+- `pub const TAG_INTEGER: U8`
+- `pub const TAG_BIT_STRING: U8`
+- `pub const TAG_OCTET_STRING: U8`
+- `pub const TAG_NULL: U8`
+- `pub const TAG_OID: U8`
+- `pub const TAG_UTF8_STRING: U8`
+- `pub const TAG_SEQUENCE: U8`
+- `pub const TAG_SET: U8`
+- `pub const TAG_PRINTABLE_STRING: U8`
+- `pub const TAG_T61_STRING: U8`
+- `pub const TAG_IA5_STRING: U8`
+- `pub const TAG_UTC_TIME: U8`
+- `pub const TAG_GENERALIZED_TIME: U8`
+- `pub const TAG_BMP_STRING: U8`
+- `pub const TAG_CLASS_UNIVERSAL: U8`
+- `pub const TAG_CLASS_APPLICATION: U8`
+- `pub const TAG_CLASS_CONTEXT: U8`
+- `pub const TAG_CLASS_PRIVATE: U8`
+- `pub const TAG_CONSTRUCTED: U8`
+- `pub const KU_DIGITAL_SIGNATURE: U32`
+- `pub const KU_NON_REPUDIATION: U32`
+- `pub const KU_KEY_ENCIPHERMENT: U32`
+- `pub const KU_DATA_ENCIPHERMENT: U32`
+- `pub const KU_KEY_AGREEMENT: U32`
+- `pub const KU_KEY_CERT_SIGN: U32`
+- `pub const KU_CRL_SIGN: U32`
+- `pub const KEY_USAGE_DIGITAL_SIGNATURE: I64`
+- `pub const KEY_USAGE_CONTENT_COMMITMENT: I64`
+- `pub const KEY_USAGE_KEY_ENCIPHERMENT: I64`
+- `pub const KEY_USAGE_DATA_ENCIPHERMENT: I64`
+- `pub const KEY_USAGE_KEY_AGREEMENT: I64`
+- `pub const KEY_USAGE_KEY_CERT_SIGN: I64`
+- `pub const KEY_USAGE_CRL_SIGN: I64`
+- `pub const KEY_USAGE_ENCIPHER_ONLY: I64`
+- `pub const KEY_USAGE_DECIPHER_ONLY: I64`
+- `pub struct Asn1Limits { pub maxBytes: I64 pub maxDepth: I64 pub maxNodes: I64 }` — Hard pre-allocation and traversal budgets for untrusted DER/PEM inputs.
+- `pub fun Asn1Limits.Default() -> Asn1Limits` — Returns default strict budgets (`1 MiB`, depth `64`, `65,536` nodes).
+- `pub struct DerNode { pub tagClass: U8 pub constructed: Bool pub tagNumber: U64 pub rawTag: U8 pub headerStart: I64 pub contentStart: I64 pub contentEnd: I64 pub firstChild: NodeId pub nextSibling: NodeId pub childCount: I32 pub depth: I32 }` — A single TLV node stored inside a `DerDoc` flat arena.
+- `pub struct DerDoc { pub bytes: List[U8] pub nodes: List[DerNode] pub root: NodeId }` — Parsed, strictly canonical ASN.1 DER document backed by a flat node arena.
+- `pub struct PemBlock { pub label: String pub data: List[U8] }` — Decoded PEM armor block with its ASCII label and DER payload bytes.
+- `pub struct X509Summary { pub version: I64 pub serialHex: String pub signatureAlgOid: String pub sigAlgOid: String pub issuerCn: String pub subjectCn: String pub notBefore: String pub notAfter: String pub notBeforeSec: I64 pub notAfterSec: I64 pub publicKeyAlgOid: String pub publicKeyCurveOid: String pub publicKeyBytes: List[U8] pub spkiDer: List[U8] pub tbsDer: List[U8] pub signatureBytes: List[U8] pub sans: List[String] pub sanDns: List[String] pub sanIps: List[String] pub keyUsage: I64 pub keyUsageBits: U32 pub hasKeyUsage: Bool pub isCa: Bool pub hasBasicConstraints: Bool }` — Parsed summary of an X.509 certificate (suitable for inspection, TLS/TLCP, and ACME).
+- `pub struct CsrSummary { pub version: I64 pub subjectCn: String pub publicKeyAlgOid: String pub publicKeyCurveOid: String pub spkiDer: List[U8] pub signatureAlgOid: String pub signatureBytes: List[U8] pub tbsDer: List[U8] pub sans: List[String] }` — Parsed summary of a PKCS#10 Certification Signing Request (CSR).
+- `pub fun ParseX509SummaryWithLimits(der: Slice[U8], limits: Asn1Limits) -> Result[X509Summary,Asn1Error]` — Strictly parses an X.509 certificate DER document into `X509Summary` using `limits`.
+- `pub fun ParseX509Summary(der: Slice[U8]) -> Result[X509Summary,Asn1Error]` — Strictly parses an X.509 certificate DER document using default `Asn1Limits`.
+- `pub fun ParseCertificateChainPem(pem: String) -> Result[List[List[U8]],Asn1Error]` — Decodes a PEM-encoded certificate chain (`CERTIFICATE` blocks only) into DER byte lists.
+- `pub fun BuildSelfSignedCertDer(subjectCn: String, issuerCn: String, serial: Slice[U8], notBefore: String, notAfter: String, spkiDer: Slice[U8], sigAlgOid: String, sans: List[String], isCa: Bool, keyUsage: I64, signFn: Func(Slice[U8])->Result[List[U8],String]) -> Result[List[U8],Asn1Error]` — Builds a strict DER X.509 v3 certificate with an injected signer callback (Sans-IO).
+

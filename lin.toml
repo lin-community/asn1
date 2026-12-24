@@ -1,6 +1,6 @@
 [package]
 name = "asn1"
-version = "0.1.1"
+version = "0.1.2"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin, zero-dependency strict ASN.1 DER/PEM codec with Flat Arena TLV, OID registry (including SM2/SM3/ML-KEM/ML-DSA), and X.509 v3 / PKCS#10 CSR support."

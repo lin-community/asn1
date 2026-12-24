@@ -1,0 +1,27 @@
+import asn1
+
+pub fun Main() -> I64 {
+	let encoded = match asn1.EncodeOid(asn1.OID_COMMON_NAME) {
+		.Ok(b) => b
+		.Err(e) => {
+			Println("encode error: " + e.ToString())
+			return 1
+		}
+	}
+	let doc = match asn1.ParseDerWithLimits(encoded.AsSlice(), asn1.Asn1Limits{}) {
+		.Ok(d) => d
+		.Err(e) => {
+			Println("parse error: " + e.ToString())
+			return 1
+		}
+	}
+	let oid = match doc.DecodeOid(doc.Root()) {
+		.Ok(s) => s
+		.Err(e) => {
+			Println("decode error: " + e.ToString())
+			return 1
+		}
+	}
+	Println("asn1 nodes=" + doc.NodeCount().ToString() + " oid=" + oid)
+	0
+}
