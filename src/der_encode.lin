@@ -1,12 +1,7 @@
 //! Canonical ASN.1 DER encoding helpers.
 
 fun AppendSlice(dst: List[U8], src: Slice[U8]) {
-	let n = src.Len()
-	var i: I64 = 0
-	for i < n {
-		dst.Push(src[i])
-		i += 1
-	}
+	dst.AppendSlice(src)
 }
 
 /// Appends the canonical DER length encoding of `length` to `dst`.
@@ -150,11 +145,7 @@ pub fun EncodeBitString(data: Slice[U8], unusedBits: U8) -> List[U8] {
 	}
 	let u = if unusedBits > 7u8 { 7u8 } else { unusedBits }
 	out.Push(u)
-	var i: I64 = 0
-	for i < n - 1 {
-		out.Push(data[i])
-		i += 1
-	}
+	out.AppendSlice(data[0..n - 1])
 	let mask = 0xFFu8 << u
 	out.Push(data[n - 1] & mask)
 	out

@@ -1,11 +1,7 @@
 //! Strict Sans-IO PKCS#10 Certification Signing Request (CSR) builder and parser.
 
 fun AppendBytesTo(dst: List[U8], src: Slice[U8]) {
-	var i: I64 = 0
-	for i < src.Len() {
-		dst.Push(src[i])
-		i += 1
-	}
+	dst.AppendSlice(src)
 }
 
 /// Builds a strict DER-encoded PKCS#10 CSR using an injected signing callback.

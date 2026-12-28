@@ -204,11 +204,7 @@ pub fun DecodeAllPemWithLimits(text: String, limits: Asn1Limits) -> List[PemBloc
 					if line.Len() > maxB64 - body.Len() {
 						return .Err(Asn1Error.At(.LimitExceeded, "PEM body exceeds maxBytes budget", lineStart))
 					}
-					var j: I64 = 0
-					for j < line.Len() {
-						body.Push(line[j])
-						j += 1
-					}
+					body.AppendSlice(line)
 				}
 			}
 		}
