@@ -13,7 +13,13 @@ fun AppendBytesTo(dst: List[U8], src: Slice[U8]) {
 /// The callback receives the DER-encoded `CertificationRequestInfo` (TBS bytes)
 /// and returns the raw signature bytes (e.g., RSA PKCS#1 v1.5, ECDSA DER, Ed25519,
 /// or SM2 DER signature).
-pub fun BuildCsrDer(subjectCn: String, spkiDer: Slice[U8], sigAlgOid: String, sans: List[String], signFn: (Slice[U8]) -> List[U8] ! String) -> List[U8] ! Asn1Error {
+pub fun BuildCsrDer(
+	subjectCn: String,
+	spkiDer: Slice[U8],
+	sigAlgOid: String,
+	sans: List[String],
+	signFn: (Slice[U8]) -> List[U8] ! String,
+) -> List[U8] ! Asn1Error {
 	// Strictly validate that spkiDer is a canonical DER SEQUENCE with no trailing bytes.
 	let spkiDoc = match ParseDer(spkiDer) {
 		.Ok(d) => d

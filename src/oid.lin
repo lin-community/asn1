@@ -55,51 +55,130 @@ pub const OID_EXTENSION_REQUEST: String = "1.2.840.113549.1.9.14"
 
 /// Returns a short human-readable name for a well-known OID, or `""` if unknown.
 pub fun OidName(oid: String) -> String {
-	if oid == OID_RSA_ENCRYPTION { return "rsaEncryption" }
-	if oid == OID_SHA256_WITH_RSA { return "sha256WithRSAEncryption" }
-	if oid == OID_SHA384_WITH_RSA { return "sha384WithRSAEncryption" }
-	if oid == OID_SHA512_WITH_RSA { return "sha512WithRSAEncryption" }
-	if oid == OID_EC_PUBLIC_KEY { return "id-ecPublicKey" }
-	if oid == OID_SECP256R1 { return "secp256r1" }
-	if oid == OID_SECP384R1 { return "secp384r1" }
-	if oid == OID_SECP521R1 { return "secp521r1" }
-	if oid == OID_ECDSA_WITH_SHA256 { return "ecdsa-with-SHA256" }
-	if oid == OID_ECDSA_WITH_SHA384 { return "ecdsa-with-SHA384" }
-	if oid == OID_ECDSA_WITH_SHA512 { return "ecdsa-with-SHA512" }
-	if oid == OID_ED25519 { return "Ed25519" }
-	if oid == OID_X25519 { return "X25519" }
-	if oid == OID_SM2 { return "SM2" }
-	if oid == OID_SM3 { return "SM3" }
-	if oid == OID_SM2_WITH_SM3 { return "SM2-with-SM3" }
-	if oid == OID_SM4 { return "SM4" }
-	if oid == OID_SM4_CBC { return "SM4-CBC" }
-	if oid == OID_SM4_GCM { return "SM4-GCM" }
-	if oid == OID_ML_KEM_512 { return "ML-KEM-512" }
-	if oid == OID_ML_KEM_768 { return "ML-KEM-768" }
-	if oid == OID_ML_KEM_1024 { return "ML-KEM-1024" }
-	if oid == OID_ML_DSA_44 { return "ML-DSA-44" }
-	if oid == OID_ML_DSA_65 { return "ML-DSA-65" }
-	if oid == OID_ML_DSA_87 { return "ML-DSA-87" }
-	if oid == OID_SHA256 { return "SHA-256" }
-	if oid == OID_SHA384 { return "SHA-384" }
-	if oid == OID_SHA512 { return "SHA-512" }
-	if oid == OID_COMMON_NAME { return "commonName" }
-	if oid == OID_COUNTRY { return "countryName" }
-	if oid == OID_LOCALITY { return "localityName" }
-	if oid == OID_STATE_OR_PROVINCE { return "stateOrProvinceName" }
-	if oid == OID_ORGANIZATION { return "organizationName" }
-	if oid == OID_ORG_UNIT { return "organizationalUnitName" }
-	if oid == OID_KEY_USAGE { return "keyUsage" }
-	if oid == OID_SUBJECT_ALT_NAME { return "subjectAltName" }
-	if oid == OID_BASIC_CONSTRAINTS { return "basicConstraints" }
-	if oid == OID_EXT_KEY_USAGE { return "extKeyUsage" }
-	if oid == OID_EXTENSION_REQUEST { return "extensionRequest" }
+	if oid == OID_RSA_ENCRYPTION {
+		return "rsaEncryption"
+	}
+	if oid == OID_SHA256_WITH_RSA {
+		return "sha256WithRSAEncryption"
+	}
+	if oid == OID_SHA384_WITH_RSA {
+		return "sha384WithRSAEncryption"
+	}
+	if oid == OID_SHA512_WITH_RSA {
+		return "sha512WithRSAEncryption"
+	}
+	if oid == OID_EC_PUBLIC_KEY {
+		return "id-ecPublicKey"
+	}
+	if oid == OID_SECP256R1 {
+		return "secp256r1"
+	}
+	if oid == OID_SECP384R1 {
+		return "secp384r1"
+	}
+	if oid == OID_SECP521R1 {
+		return "secp521r1"
+	}
+	if oid == OID_ECDSA_WITH_SHA256 {
+		return "ecdsa-with-SHA256"
+	}
+	if oid == OID_ECDSA_WITH_SHA384 {
+		return "ecdsa-with-SHA384"
+	}
+	if oid == OID_ECDSA_WITH_SHA512 {
+		return "ecdsa-with-SHA512"
+	}
+	if oid == OID_ED25519 {
+		return "Ed25519"
+	}
+	if oid == OID_X25519 {
+		return "X25519"
+	}
+	if oid == OID_SM2 {
+		return "SM2"
+	}
+	if oid == OID_SM3 {
+		return "SM3"
+	}
+	if oid == OID_SM2_WITH_SM3 {
+		return "SM2-with-SM3"
+	}
+	if oid == OID_SM4 {
+		return "SM4"
+	}
+	if oid == OID_SM4_CBC {
+		return "SM4-CBC"
+	}
+	if oid == OID_SM4_GCM {
+		return "SM4-GCM"
+	}
+	if oid == OID_ML_KEM_512 {
+		return "ML-KEM-512"
+	}
+	if oid == OID_ML_KEM_768 {
+		return "ML-KEM-768"
+	}
+	if oid == OID_ML_KEM_1024 {
+		return "ML-KEM-1024"
+	}
+	if oid == OID_ML_DSA_44 {
+		return "ML-DSA-44"
+	}
+	if oid == OID_ML_DSA_65 {
+		return "ML-DSA-65"
+	}
+	if oid == OID_ML_DSA_87 {
+		return "ML-DSA-87"
+	}
+	if oid == OID_SHA256 {
+		return "SHA-256"
+	}
+	if oid == OID_SHA384 {
+		return "SHA-384"
+	}
+	if oid == OID_SHA512 {
+		return "SHA-512"
+	}
+	if oid == OID_COMMON_NAME {
+		return "commonName"
+	}
+	if oid == OID_COUNTRY {
+		return "countryName"
+	}
+	if oid == OID_LOCALITY {
+		return "localityName"
+	}
+	if oid == OID_STATE_OR_PROVINCE {
+		return "stateOrProvinceName"
+	}
+	if oid == OID_ORGANIZATION {
+		return "organizationName"
+	}
+	if oid == OID_ORG_UNIT {
+		return "organizationalUnitName"
+	}
+	if oid == OID_KEY_USAGE {
+		return "keyUsage"
+	}
+	if oid == OID_SUBJECT_ALT_NAME {
+		return "subjectAltName"
+	}
+	if oid == OID_BASIC_CONSTRAINTS {
+		return "basicConstraints"
+	}
+	if oid == OID_EXT_KEY_USAGE {
+		return "extKeyUsage"
+	}
+	if oid == OID_EXTENSION_REQUEST {
+		return "extensionRequest"
+	}
 	""
 }
 
 /// Returns true when the signature algorithm OID conventionally carries an explicit DER `NULL` parameter.
 pub fun OidUsesNullParams(oid: String) -> Bool {
-	oid == OID_RSA_ENCRYPTION || oid == OID_SHA256_WITH_RSA || oid == OID_SHA384_WITH_RSA || oid == OID_SHA512_WITH_RSA || oid == OID_SHA256 || oid == OID_SHA384 || oid == OID_SHA512
+	oid == OID_RSA_ENCRYPTION || oid == OID_SHA256_WITH_RSA || oid == OID_SHA384_WITH_RSA ||
+		oid == OID_SHA512_WITH_RSA || oid == OID_SHA256 || oid == OID_SHA384 || oid == OID_SHA512
 }
 
 fun AppendBase128U64(dst: List[U8], value: U64) {
@@ -107,12 +186,12 @@ fun AppendBase128U64(dst: List[U8], value: U64) {
 		dst.Push(value as U8)
 		return
 	}
-	var tmp = List[U8].WithCapacity(10)
+	let tmp = List[U8].WithCapacity(10)
 	var v = value
 	tmp.Push((v & 0x7Fu64) as U8)
 	v = v >> 7
 	for v > 0u64 {
-		tmp.Push((v & 0x7Fu64 | 0x80u64) as U8)
+		tmp.Push(((v & 0x7Fu64) | 0x80u64) as U8)
 		v = v >> 7
 	}
 	var i = tmp.Len() - 1
@@ -126,7 +205,9 @@ fun AppendBase128U64(dst: List[U8], value: U64) {
 pub fun EncodeOid(oid: String) -> List[U8] ! Asn1Error {
 	let raw = oid.Bytes()
 	let n = raw.Len()
-	if n == 0 { return .Err(Asn1Error.New(.InvalidOid, "empty OID string")) }
+	if n == 0 {
+		return .Err(Asn1Error.New(.InvalidOid, "empty OID string"))
+	}
 	let maxU64: U64 = 0xFFFFFFFFFFFFFFFFu64
 	let arcs = List[U64].WithCapacity(8)
 	var i: I64 = 0
@@ -148,7 +229,9 @@ pub fun EncodeOid(oid: String) -> List[U8] ! Asn1Error {
 			val = val * 10u64 + digit
 			i += 1
 		}
-		if i == start { return .Err(Asn1Error.At(.InvalidOid, "empty OID arc", i)) }
+		if i == start {
+			return .Err(Asn1Error.At(.InvalidOid, "empty OID arc", i))
+		}
 		arcs.Push(val)
 		if i < n {
 			// Consume '.' and ensure it is not trailing.
@@ -204,7 +287,7 @@ pub fun ValidateOidContent(content: Slice[U8], baseOffset: I64) -> Unit ! Asn1Er
 			return .Err(Asn1Error.At(.NonCanonical, "non-minimal OID subidentifier leading 0x80", baseOffset + i))
 		}
 		var cur = b
-		for cur & 0x80u8 != 0u8 {
+		for (cur & 0x80u8) != 0u8 {
 			i += 1
 			if i >= n {
 				return .Err(Asn1Error.At(.InvalidOid, "truncated OID subidentifier", baseOffset + n))
@@ -236,12 +319,12 @@ pub fun DecodeOid(content: Slice[U8]) -> String ! Asn1Error {
 		for !done {
 			let b = content[i]
 			let chunk = (b & 0x7Fu8) as U64
-			if val > maxU64 - chunk >> 7 {
+			if val > ((maxU64 - chunk) >> 7) {
 				return .Err(Asn1Error.At(.InvalidOid, "OID subidentifier overflows U64", start))
 			}
-			val = val << 7 | chunk
+			val = (val << 7) | chunk
 			i += 1
-			if b & 0x80u8 == 0u8 {
+			if (b & 0x80u8) == 0u8 {
 				done = true
 			}
 		}

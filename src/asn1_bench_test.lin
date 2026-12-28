@@ -3,7 +3,11 @@
 import std.testing
 
 fun BenchSpkiDer(variant: I64) -> List[U8] {
-	let algOid = if variant & 1 == 0 { OID_EC_PUBLIC_KEY } else { OID_RSA_ENCRYPTION }
+	let algOid = if (variant & 1) == 0 {
+		OID_EC_PUBLIC_KEY
+	} else {
+		OID_RSA_ENCRYPTION
+	}
 	let algTlv = match EncodeOidTlv(algOid) {
 		.Ok(v) => v
 		.Err(e) => panic ("bench oid: " + e.ToString())
@@ -14,7 +18,7 @@ fun BenchSpkiDer(variant: I64) -> List[U8] {
 		algBody.Push(algTlv[i])
 		i += 1
 	}
-	if variant & 1 == 0 {
+	if (variant & 1) == 0 {
 		let cOid = if variant == 0 { OID_SM2 } else { OID_SECP256R1 }
 		let cTlv = match EncodeOidTlv(cOid) {
 			.Ok(v) => v
@@ -57,17 +61,37 @@ fun BenchBuildCertDer(variant: I64) -> List[U8] {
 	let spki = BenchSpkiDer(variant)
 	let serial: List[U8] = [0x01u8, 0x20u8, 0x30u8, (variant + 1) as U8]
 	let cn = "node-" + variant.ToString() + ".example.com"
-	let sans: List[String] = [cn, "alt-" + variant.ToString() + ".example.com", "10.0.0." + (variant + 1).ToString()]
-	let sigOid = if variant & 1 == 0 { OID_SM2_WITH_SM3 } else { OID_SHA256_WITH_RSA }
-	match BuildSelfSignedCertDer(cn, "Lin Bench CA " + variant.ToString(), serial.AsSlice(), "260101000000Z", "270101000000Z", spki.AsSlice(), sigOid, sans, variant & 1 == 0, KEY_USAGE_DIGITAL_SIGNATURE | KEY_USAGE_KEY_ENCIPHERMENT, (tbs: Slice[U8]) => {
-		let sig = List[U8].WithCapacity(64)
-		var s: I64 = 0
-		for s < 64 {
-			sig.Push((s + tbs.Len() + variant & 0xFF) as U8)
-			s += 1
-		}
-		.Ok(sig)
-	}) {
+	let sans: List[String] = [
+		cn,
+		"alt-" + variant.ToString() + ".example.com",
+		"10.0.0." + (variant + 1).ToString(),
+	]
+	let sigOid = if (variant & 1) == 0 {
+		OID_SM2_WITH_SM3
+	} else {
+		OID_SHA256_WITH_RSA
+	}
+	match BuildSelfSignedCertDer(
+		cn,
+		"Lin Bench CA " + variant.ToString(),
+		serial.AsSlice(),
+		"260101000000Z",
+		"270101000000Z",
+		spki.AsSlice(),
+		sigOid,
+		sans,
+		(variant & 1) == 0,
+		KEY_USAGE_DIGITAL_SIGNATURE | KEY_USAGE_KEY_ENCIPHERMENT,
+		(tbs: Slice[U8]) => {
+			let sig = List[U8].WithCapacity(64)
+			var s: I64 = 0
+			for s < 64 {
+				sig.Push((s + tbs.Len() + variant & 0xFF) as U8)
+				s += 1
+			}
+			.Ok(sig)
+		},
+	) {
 		.Ok(der) => der
 		.Err(e) => panic ("bench build cert: " + e.ToString())
 	}
@@ -75,12 +99,14 @@ fun BenchBuildCertDer(variant: I64) -> List[U8] {
 
 @Bench
 fun BenchParseCertDer(b: ^testing.Bench) {
-	let certs: List[List[U8]] = [BenchBuildCertDer(0), BenchBuildCertDer(1), BenchBuildCertDer(2), BenchBuildCertDer(3)]
+	let certs: List[List[U8]] = [
+		BenchBuildCertDer(0), BenchBuildCertDer(1), BenchBuildCertDer(2), BenchBuildCertDer(3),
+	]
 	let avgBytes = (certs[0].Len() + certs[1].Len() + certs[2].Len() + certs[3].Len()) / 4
 	b.SetBytes(avgBytes)
 	let idx: List[I64] = [0]
 	let sink: List[I64] = [0]
-	b.Iter(() => {
+	b.Iter { =>
 		let pos = idx[0] % 4
 		idx.Set(0, idx[0] + 1)
 		match ParseX509Summary(certs[pos].AsSlice()) {
@@ -91,7 +117,7 @@ fun BenchParseCertDer(b: ^testing.Bench) {
 			}
 			.Err(e) => panic ("bench ParseCertDer: " + e.ToString())
 		}
-	})
+	}
 	b.Keep(sink[0])
 	if sink[0] <= 0 {
 		panic "bench ParseCertDer sink was not consumed"
@@ -101,9 +127,16 @@ fun BenchParseCertDer(b: ^testing.Bench) {
 @Bench
 fun BenchBuildCsrDer(b: ^testing.Bench) {
 	let spkis: List[List[U8]] = [BenchSpkiDer(0), BenchSpkiDer(1), BenchSpkiDer(2), BenchSpkiDer(3)]
-	let cns: List[String] = ["svc0.example.com", "svc1.example.com", "svc2.example.com", "svc3.example.com"]
-	let sigOids: List[String] = [OID_SM2_WITH_SM3, OID_SHA256_WITH_RSA, OID_ECDSA_WITH_SHA256, OID_SHA256_WITH_RSA]
-	let sansList: List[List[String]] = [["svc0.example.com", "10.0.0.1"], ["svc1.example.com", "10.0.0.2"], ["svc2.example.com", "10.0.0.3"], ["svc3.example.com", "10.0.0.4"]]
+	let cns: List[String] = [
+		"svc0.example.com", "svc1.example.com", "svc2.example.com", "svc3.example.com",
+	]
+	let sigOids: List[String] = [
+		OID_SM2_WITH_SM3, OID_SHA256_WITH_RSA, OID_ECDSA_WITH_SHA256, OID_SHA256_WITH_RSA,
+	]
+	let sansList: List[List[String]] = [
+		["svc0.example.com", "10.0.0.1"], ["svc1.example.com", "10.0.0.2"],
+		["svc2.example.com", "10.0.0.3"], ["svc3.example.com", "10.0.0.4"],
+	]
 	let stubSig = List[U8].WithCapacity(64)
 	var k: I64 = 0
 	for k < 64 {
@@ -112,7 +145,7 @@ fun BenchBuildCsrDer(b: ^testing.Bench) {
 	}
 	let idx: List[I64] = [0]
 	let sink: List[I64] = [0]
-	b.Iter(() => {
+	b.Iter { =>
 		let pos = idx[0] % 4
 		idx.Set(0, idx[0] + 1)
 		match BuildCsrDer(cns[pos], spkis[pos].AsSlice(), sigOids[pos], sansList[pos], (tbs: Slice[U8]) => {
@@ -125,7 +158,7 @@ fun BenchBuildCsrDer(b: ^testing.Bench) {
 			}
 			.Err(e) => panic ("bench BuildCsrDer: " + e.ToString())
 		}
-	})
+	}
 	b.Keep(sink[0])
 	if sink[0] <= 0 {
 		panic "bench BuildCsrDer sink was not consumed"
@@ -134,12 +167,17 @@ fun BenchBuildCsrDer(b: ^testing.Bench) {
 
 @Bench
 fun BenchPemDecode(b: ^testing.Bench) {
-	let pems: List[String] = [EncodePem("CERTIFICATE", BenchBuildCertDer(0).AsSlice()), EncodePem("CERTIFICATE", BenchBuildCertDer(1).AsSlice()), EncodePem("CERTIFICATE", BenchBuildCertDer(2).AsSlice()), EncodePem("CERTIFICATE", BenchBuildCertDer(3).AsSlice())]
+	let pems: List[String] = [
+		EncodePem("CERTIFICATE", BenchBuildCertDer(0).AsSlice()),
+		EncodePem("CERTIFICATE", BenchBuildCertDer(1).AsSlice()),
+		EncodePem("CERTIFICATE", BenchBuildCertDer(2).AsSlice()),
+		EncodePem("CERTIFICATE", BenchBuildCertDer(3).AsSlice()),
+	]
 	let avgBytes = (pems[0].Len() + pems[1].Len() + pems[2].Len() + pems[3].Len()) / 4
 	b.SetBytes(avgBytes)
 	let idx: List[I64] = [0]
 	let sink: List[I64] = [0]
-	b.Iter(() => {
+	b.Iter { =>
 		let pos = idx[0] % 4
 		idx.Set(0, idx[0] + 1)
 		match DecodePem(pems[pos], "CERTIFICATE") {
@@ -149,7 +187,7 @@ fun BenchPemDecode(b: ^testing.Bench) {
 			}
 			.Err(e) => panic ("bench PemDecode: " + e.ToString())
 		}
-	})
+	}
 	b.Keep(sink[0])
 	if sink[0] <= 0 {
 		panic "bench PemDecode sink was not consumed"
@@ -161,7 +199,7 @@ fun BenchOidEncodeDecode(b: ^testing.Bench) {
 	let oids: List[String] = [OID_SM2_WITH_SM3, OID_ML_KEM_768, OID_ML_DSA_65, OID_SHA256_WITH_RSA]
 	let idx: List[I64] = [0]
 	let sink: List[I64] = [0]
-	b.Iter(() => {
+	b.Iter { =>
 		let pos = idx[0] % 4
 		idx.Set(0, idx[0] + 1)
 		match EncodeOid(oids[pos]) {
@@ -174,7 +212,7 @@ fun BenchOidEncodeDecode(b: ^testing.Bench) {
 			}
 			.Err(e) => panic ("bench EncodeOid: " + e.ToString())
 		}
-	})
+	}
 	b.Keep(sink[0])
 	if sink[0] <= 0 {
 		panic "bench OidEncodeDecode sink was not consumed"

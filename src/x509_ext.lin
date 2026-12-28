@@ -8,7 +8,8 @@ struct AlgId {
 }
 
 fun FormatIpv4(b: Slice[U8]) -> String {
-	(b[0] as I64).ToString() + "." + (b[1] as I64).ToString() + "." + (b[2] as I64).ToString() + "." + (b[3] as I64).ToString()
+	(b[0] as I64).ToString() + "." + (b[1] as I64).ToString() + "." + (b[2] as I64).ToString() +
+		"." + (b[3] as I64).ToString()
 }
 
 fun FormatIpv6Hex(b: Slice[U8]) -> String {
@@ -27,7 +28,9 @@ fun FormatIpv6Hex(b: Slice[U8]) -> String {
 fun TryParseIpv4(s: String) -> ?List[U8] {
 	let raw = s.Bytes()
 	let n = raw.Len()
-	if n < 7 || n > 15 { return .None }
+	if n < 7 || n > 15 {
+		return .None
+	}
 	let out = List[U8].WithCapacity(4)
 	var i: I64 = 0
 	var parts: I64 = 0
@@ -36,21 +39,33 @@ fun TryParseIpv4(s: String) -> ?List[U8] {
 		var val: I64 = 0
 		for i < n && raw[i] != b'.' {
 			let ch = raw[i]
-			if ch < b'0' || ch > b'9' { return .None }
-			if i == start + 1 && raw[start] == b'0' { return .None }
+			if ch < b'0' || ch > b'9' {
+				return .None
+			}
+			if i == start + 1 && raw[start] == b'0' {
+				return .None
+			}
 			val = val * 10 + (ch - b'0') as I64
-			if val > 255 { return .None }
+			if val > 255 {
+				return .None
+			}
 			i += 1
 		}
-		if i == start { return .None }
+		if i == start {
+			return .None
+		}
 		out.Push(val as U8)
 		parts += 1
 		if i < n {
 			i += 1
-			if i == n { return .None }
+			if i == n {
+				return .None
+			}
 		}
 	}
-	if parts != 4 { return .None }
+	if parts != 4 {
+		return .None
+	}
 	.Some(out)
 }
 
@@ -121,35 +136,35 @@ fun EncodeSanExtension(sans: List[String]) -> List[U8] ! Asn1Error {
 
 fun EncodeKeyUsageExtension(keyUsage: I64) -> List[U8] ! Asn1Error {
 	let masked = keyUsage & 0x1FF
-	var bytes = List[U8].WithCapacity(2)
+	let bytes = List[U8].WithCapacity(2)
 	var b0: U8 = 0u8
-	if masked & KEY_USAGE_DIGITAL_SIGNATURE != 0 {
+	if (masked & KEY_USAGE_DIGITAL_SIGNATURE) != 0 {
 		b0 = b0 | 0x80u8
 	}
-	if masked & KEY_USAGE_CONTENT_COMMITMENT != 0 {
+	if (masked & KEY_USAGE_CONTENT_COMMITMENT) != 0 {
 		b0 = b0 | 0x40u8
 	}
-	if masked & KEY_USAGE_KEY_ENCIPHERMENT != 0 {
+	if (masked & KEY_USAGE_KEY_ENCIPHERMENT) != 0 {
 		b0 = b0 | 0x20u8
 	}
-	if masked & KEY_USAGE_DATA_ENCIPHERMENT != 0 {
+	if (masked & KEY_USAGE_DATA_ENCIPHERMENT) != 0 {
 		b0 = b0 | 0x10u8
 	}
-	if masked & KEY_USAGE_KEY_AGREEMENT != 0 {
+	if (masked & KEY_USAGE_KEY_AGREEMENT) != 0 {
 		b0 = b0 | 0x08u8
 	}
-	if masked & KEY_USAGE_KEY_CERT_SIGN != 0 {
+	if (masked & KEY_USAGE_KEY_CERT_SIGN) != 0 {
 		b0 = b0 | 0x04u8
 	}
-	if masked & KEY_USAGE_CRL_SIGN != 0 {
+	if (masked & KEY_USAGE_CRL_SIGN) != 0 {
 		b0 = b0 | 0x02u8
 	}
-	if masked & KEY_USAGE_ENCIPHER_ONLY != 0 {
+	if (masked & KEY_USAGE_ENCIPHER_ONLY) != 0 {
 		b0 = b0 | 0x01u8
 	}
 	bytes.Push(b0)
 	var lastByte = b0
-	if masked & KEY_USAGE_DECIPHER_ONLY != 0 {
+	if (masked & KEY_USAGE_DECIPHER_ONLY) != 0 {
 		let b1: U8 = 0x80u8
 		bytes.Push(b1)
 		lastByte = b1
@@ -157,7 +172,7 @@ fun EncodeKeyUsageExtension(keyUsage: I64) -> List[U8] ! Asn1Error {
 	var unused: U8 = 0u8
 	if lastByte != 0u8 {
 		var tmp = lastByte
-		for tmp & 1u8 == 0u8 && unused < 7u8 {
+		for (tmp & 1u8) == 0u8 && unused < 7u8 {
 			unused += 1u8
 			tmp = tmp >> 1
 		}
@@ -222,7 +237,9 @@ fun ExtractCnFromName(doc: DerDoc, nameNode: NodeId) -> String ! Asn1Error {
 			if pair.Len() >= 2 {
 				match doc.DecodeOid(pair[0]) {
 					.Ok(oid) => {
-						if oid == OID_COMMON_NAME { return doc.DecodeString(pair[1]) }
+						if oid == OID_COMMON_NAME {
+							return doc.DecodeString(pair[1])
+						}
 					}
 					.Err(_) => {}
 				}
@@ -265,7 +282,13 @@ fun ParseAlgId(doc: DerDoc, node: NodeId) -> AlgId ! Asn1Error {
 	.Ok(AlgId{ oid: oid; paramOid: paramOid })
 }
 
-fun ParseSanValueTyped(extDer: Slice[U8], limits: Asn1Limits, allDst: List[String], dnsDst: List[String], ipDst: List[String]) -> Unit ! Asn1Error {
+fun ParseSanValueTyped(
+	extDer: Slice[U8],
+	limits: Asn1Limits,
+	allDst: List[String],
+	dnsDst: List[String],
+	ipDst: List[String],
+) -> Unit ! Asn1Error {
 	let subDoc = match ParseDerWithLimits(extDer, limits) {
 		.Ok(d) => d
 		.Err(e) => {
@@ -324,12 +347,16 @@ fun ParseAsciiDigits(raw: Slice[U8], start: I64, count: I64) -> I64 ! Asn1Error 
 }
 
 fun IsLeapYear(y: I64) -> Bool {
-	y % 4 == 0 && y % 100 != 0 || y % 400 == 0
+	(y % 4 == 0 && y % 100 != 0) || y % 400 == 0
 }
 
 fun DaysInMonth(y: I64, m: I64) -> I64 {
-	if m == 2 { return if IsLeapYear(y) { 29 } else { 28 } }
-	if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+	if m == 2 {
+		return if IsLeapYear(y) { 29 } else { 28 }
+	}
+	if m == 4 || m == 6 || m == 9 || m == 11 {
+		return 30
+	}
 	31
 }
 
@@ -366,11 +393,7 @@ fun ParseAsn1TimeToEpochSec(s: String, isGeneralized: Bool) -> I64 ! Asn1Error {
 			}
 		}
 		// RFC 5280 §4.1.2.5.1: 00..49 -> 2000..2049, 50..99 -> 1950..1999.
-		if yy >= 50 {
-			1900 + yy
-		} else {
-			2000 + yy
-		}
+		if yy >= 50 { 1900 + yy } else { 2000 + yy }
 	}
 	let off: I64 = if isGeneralized { 4 } else { 2 }
 	let month = match ParseAsciiDigits(raw, off, 2) {
@@ -433,34 +456,34 @@ fun ParseKeyUsageBits(extDer: Slice[U8], limits: Asn1Limits) -> I64 ! Asn1Error 
 	var mask: I64 = 0
 	if bs.data.Len() >= 1 {
 		let b0 = bs.data[0]
-		if b0 & 0x80u8 != 0u8 {
+		if (b0 & 0x80u8) != 0u8 {
 			mask = mask | KEY_USAGE_DIGITAL_SIGNATURE
 		}
-		if b0 & 0x40u8 != 0u8 {
+		if (b0 & 0x40u8) != 0u8 {
 			mask = mask | KEY_USAGE_CONTENT_COMMITMENT
 		}
-		if b0 & 0x20u8 != 0u8 {
+		if (b0 & 0x20u8) != 0u8 {
 			mask = mask | KEY_USAGE_KEY_ENCIPHERMENT
 		}
-		if b0 & 0x10u8 != 0u8 {
+		if (b0 & 0x10u8) != 0u8 {
 			mask = mask | KEY_USAGE_DATA_ENCIPHERMENT
 		}
-		if b0 & 0x08u8 != 0u8 {
+		if (b0 & 0x08u8) != 0u8 {
 			mask = mask | KEY_USAGE_KEY_AGREEMENT
 		}
-		if b0 & 0x04u8 != 0u8 {
+		if (b0 & 0x04u8) != 0u8 {
 			mask = mask | KEY_USAGE_KEY_CERT_SIGN
 		}
-		if b0 & 0x02u8 != 0u8 {
+		if (b0 & 0x02u8) != 0u8 {
 			mask = mask | KEY_USAGE_CRL_SIGN
 		}
-		if b0 & 0x01u8 != 0u8 {
+		if (b0 & 0x01u8) != 0u8 {
 			mask = mask | KEY_USAGE_ENCIPHER_ONLY
 		}
 	}
 	if bs.data.Len() >= 2 {
 		let b1 = bs.data[1]
-		if b1 & 0x80u8 != 0u8 {
+		if (b1 & 0x80u8) != 0u8 {
 			mask = mask | KEY_USAGE_DECIPHER_ONLY
 		}
 	}
@@ -478,7 +501,9 @@ fun ParseBasicConstraintsIsCa(extDer: Slice[U8], limits: Asn1Limits) -> Bool ! A
 		return .Err(Asn1Error.New(.InvalidDer, "basicConstraints must be SEQUENCE"))
 	}
 	let children = subDoc.Children(subDoc.root)
-	if children.Len() == 0 { return .Ok(false) }
+	if children.Len() == 0 {
+		return .Ok(false)
+	}
 	let first = subDoc.nodes[children[0] as I64]
 	if first.tagClass == TAG_CLASS_UNIVERSAL && !first.constructed && first.tagNumber == 1u64 {
 		return subDoc.DecodeBool(children[0])

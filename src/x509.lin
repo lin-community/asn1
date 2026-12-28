@@ -265,7 +265,19 @@ pub fun ParseCertificateChainPem(pem: String) -> List[List[U8]] ! Asn1Error {
 }
 
 /// Builds a strict DER X.509 v3 certificate with an injected signer callback (Sans-IO).
-pub fun BuildSelfSignedCertDer(subjectCn: String, issuerCn: String, serial: Slice[U8], notBefore: String, notAfter: String, spkiDer: Slice[U8], sigAlgOid: String, sans: List[String], isCa: Bool, keyUsage: I64, signFn: (Slice[U8]) -> List[U8] ! String) -> List[U8] ! Asn1Error {
+pub fun BuildSelfSignedCertDer(
+	subjectCn: String,
+	issuerCn: String,
+	serial: Slice[U8],
+	notBefore: String,
+	notAfter: String,
+	spkiDer: Slice[U8],
+	sigAlgOid: String,
+	sans: List[String],
+	isCa: Bool,
+	keyUsage: I64,
+	signFn: (Slice[U8]) -> List[U8] ! String,
+) -> List[U8] ! Asn1Error {
 	let spkiDoc = match ParseDer(spkiDer) {
 		.Ok(d) => d
 		.Err(e) => {
@@ -296,8 +308,16 @@ pub fun BuildSelfSignedCertDer(subjectCn: String, issuerCn: String, serial: Slic
 	let vInt = EncodeI64(2)
 	let ver = EncodeContext(0, vInt.AsSlice())
 	let ser = EncodeUnsignedIntegerBytes(serial)
-	let nb = if notBefore.Len() == 13 { EncodeUtcTime(notBefore) } else { EncodeGeneralizedTime(notBefore) }
-	let na = if notAfter.Len() == 13 { EncodeUtcTime(notAfter) } else { EncodeGeneralizedTime(notAfter) }
+	let nb = if notBefore.Len() == 13 {
+		EncodeUtcTime(notBefore)
+	} else {
+		EncodeGeneralizedTime(notBefore)
+	}
+	let na = if notAfter.Len() == 13 {
+		EncodeUtcTime(notAfter)
+	} else {
+		EncodeGeneralizedTime(notAfter)
+	}
 	let valBody = List[U8].WithCapacity(nb.Len() + na.Len())
 	AppendSlice(valBody, nb.AsSlice())
 	AppendSlice(valBody, na.AsSlice())

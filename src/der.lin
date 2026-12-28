@@ -13,8 +13,17 @@ pub struct DerBitString {
 	pub data: List[U8]
 }
 
-fun ValidatePrimitiveDer(raw: Slice[U8], tagClass: U8, constructed: Bool, tagNum: U64, contentStart: I64, contentEnd: I64) -> Unit ! Asn1Error {
-	if tagClass != TAG_CLASS_UNIVERSAL { return .Ok(.()) }
+fun ValidatePrimitiveDer(
+	raw: Slice[U8],
+	tagClass: U8,
+	constructed: Bool,
+	tagNum: U64,
+	contentStart: I64,
+	contentEnd: I64,
+) -> Unit ! Asn1Error {
+	if tagClass != TAG_CLASS_UNIVERSAL {
+		return .Ok(.())
+	}
 	let len = contentEnd - contentStart
 	if tagNum == 1u64 {
 		if constructed {
@@ -37,10 +46,10 @@ fun ValidatePrimitiveDer(raw: Slice[U8], tagClass: U8, constructed: Bool, tagNum
 		if len >= 2 {
 			let b0 = raw[contentStart]
 			let b1 = raw[contentStart + 1]
-			if b0 == 0x00u8 && b1 & 0x80u8 == 0u8 {
+			if b0 == 0x00u8 && (b1 & 0x80u8) == 0u8 {
 				return .Err(Asn1Error.At(.NonCanonical, "redundant leading 0x00 in INTEGER", contentStart))
 			}
-			if b0 == 0xFFu8 && b1 & 0x80u8 != 0u8 {
+			if b0 == 0xFFu8 && (b1 & 0x80u8) != 0u8 {
 				return .Err(Asn1Error.At(.NonCanonical, "redundant leading 0xFF in INTEGER", contentStart))
 			}
 		}
@@ -61,7 +70,7 @@ fun ValidatePrimitiveDer(raw: Slice[U8], tagClass: U8, constructed: Bool, tagNum
 		if unused > 0u8 {
 			let last = raw[contentEnd - 1]
 			let unusedMask = (1u8 << unused) - 1u8
-			if last & unusedMask != 0u8 {
+			if (last & unusedMask) != 0u8 {
 				return .Err(Asn1Error.At(.NonCanonical, "non-zero unused padding bits in BIT STRING", contentEnd - 1))
 			}
 		}
@@ -81,7 +90,8 @@ fun ValidatePrimitiveDer(raw: Slice[U8], tagClass: U8, constructed: Bool, tagNum
 			return .Err(Asn1Error.At(.NonCanonical, "constructed OID forbidden in DER", contentStart))
 		}
 		return ValidateOidContent(raw[contentStart..contentEnd], contentStart)
-	} else if tagNum == 12u64 || tagNum == 19u64 || tagNum == 20u64 || tagNum == 22u64 || tagNum == 23u64 || tagNum == 24u64 || tagNum == 30u64 {
+	} else if tagNum == 12u64 || tagNum == 19u64 || tagNum == 20u64 || tagNum == 22u64 ||
+			tagNum == 23u64 || tagNum == 24u64 || tagNum == 30u64 {
 		if constructed {
 			return .Err(Asn1Error.At(.NonCanonical, "constructed string/time forbidden in DER", contentStart))
 		}
@@ -101,7 +111,9 @@ pub fun ParseDerWithLimits(data: Slice[U8], limits: Asn1Limits) -> DerDoc ! Asn1
 		return .Err(Asn1Error.New(.LimitExceeded, "negative ASN.1 limit"))
 	}
 	let totalLen = data.Len()
-	if totalLen == 0 { return .Err(Asn1Error.New(.InvalidDer, "empty DER input")) }
+	if totalLen == 0 {
+		return .Err(Asn1Error.New(.InvalidDer, "empty DER input"))
+	}
 	if totalLen > limits.maxBytes {
 		return .Err(Asn1Error.New(.LimitExceeded, "DER input exceeds maxBytes"))
 	}
@@ -135,7 +147,11 @@ pub fun ParseDerWithLimits(data: Slice[U8], limits: Asn1Limits) -> DerDoc ! Asn1
 		} else if rootId != INVALID_NODE {
 			break
 		}
-		let curDepth: I32 = if stack.Len() == 0 { 1i32 } else { stack[stack.Len() - 1].depth + 1i32 }
+		let curDepth: I32 = if stack.Len() == 0 {
+			1i32
+		} else {
+			stack[stack.Len() - 1].depth + 1i32
+		}
 		if curDepth as I64 > limits.maxDepth {
 			return .Err(Asn1Error.At(.LimitExceeded, "DER nesting exceeds maxDepth", pos))
 		}
@@ -143,14 +159,18 @@ pub fun ParseDerWithLimits(data: Slice[U8], limits: Asn1Limits) -> DerDoc ! Asn1
 			return .Err(Asn1Error.At(.LimitExceeded, "DER node count exceeds maxNodes", pos))
 		}
 		let headerStart = pos
-		let boundEnd = if stack.Len() == 0 { totalLen } else { stack[stack.Len() - 1].endOffset }
+		let boundEnd = if stack.Len() == 0 {
+			totalLen
+		} else {
+			stack[stack.Len() - 1].endOffset
+		}
 		if pos >= boundEnd {
 			return .Err(Asn1Error.At(.InvalidDer, "unexpected end of DER input reading tag", pos))
 		}
 		let firstTag = raw[pos]
 		pos += 1
 		let tagClass = firstTag & 0xC0u8
-		let constructed = firstTag & TAG_CONSTRUCTED != 0u8
+		let constructed = (firstTag & TAG_CONSTRUCTED) != 0u8
 		var tagNum: U64 = (firstTag & 0x1Fu8) as U64
 		if tagNum == 31u64 {
 			if pos >= boundEnd {
@@ -170,11 +190,11 @@ pub fun ParseDerWithLimits(data: Slice[U8], limits: Asn1Limits) -> DerDoc ! Asn1
 				let tb = raw[pos]
 				pos += 1
 				let chunk = (tb & 0x7Fu8) as U64
-				if tagNum > maxU64 - chunk >> 7 {
+				if tagNum > ((maxU64 - chunk) >> 7) {
 					return .Err(Asn1Error.At(.InvalidDer, "high-tag-number overflows U64", headerStart))
 				}
-				tagNum = tagNum << 7 | chunk
-				if tb & 0x80u8 == 0u8 {
+				tagNum = (tagNum << 7) | chunk
+				if (tb & 0x80u8) == 0u8 {
 					tagDone = true
 				}
 			}
@@ -188,7 +208,7 @@ pub fun ParseDerWithLimits(data: Slice[U8], limits: Asn1Limits) -> DerDoc ! Asn1
 		let lenByte = raw[pos]
 		pos += 1
 		var contentLen: I64 = 0
-		if lenByte & 0x80u8 == 0u8 {
+		if (lenByte & 0x80u8) == 0u8 {
 			contentLen = lenByte as I64
 		} else {
 			if lenByte == 0x80u8 {
@@ -211,7 +231,7 @@ pub fun ParseDerWithLimits(data: Slice[U8], limits: Asn1Limits) -> DerDoc ! Asn1
 			var decoded: U64 = 0u64
 			var li: I64 = 0
 			for li < numOctets {
-				decoded = decoded << 8 | raw[pos + li] as U64
+				decoded = (decoded << 8) | (raw[pos + li] as U64)
 				li += 1
 			}
 			pos += numOctets
@@ -320,7 +340,9 @@ def DerDoc {
 
 	/// Returns the `DerNode` for `id`, or `.None` if out of bounds.
 	pub fun Node(self, id: NodeId) -> ?DerNode {
-		if id < 0i32 || id as I64 >= self.nodes.Len() { return .None }
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .None
+		}
 		.Some(self.nodes[id as I64])
 	}
 
@@ -365,11 +387,15 @@ def DerDoc {
 
 	/// Returns the `index`-th direct child of `id`, or `.None`.
 	pub fun ChildAt(self, id: NodeId, index: I64) -> ?NodeId {
-		if index < 0 { return .None }
+		if index < 0 {
+			return .None
+		}
 		var cur = self.nodes[id as I64].firstChild
 		var i: I64 = 0
 		for cur != INVALID_NODE {
-			if i == index { return .Some(cur) }
+			if i == index {
+				return .Some(cur)
+			}
 			cur = self.nodes[cur as I64].nextSibling
 			i += 1
 		}
@@ -408,10 +434,14 @@ def DerDoc {
 			return .Err(Asn1Error.At(.LimitExceeded, "INTEGER exceeds I64 range", n.headerStart))
 		}
 		let first = self.bytes[n.contentStart]
-		var acc: U64 = if first & 0x80u8 != 0u8 { 0xFFFFFFFFFFFFFFFFu64 } else { 0u64 }
+		var acc: U64 = if (first & 0x80u8) != 0u8 {
+			0xFFFFFFFFFFFFFFFFu64
+		} else {
+			0u64
+		}
 		var i = n.contentStart
 		for i < n.contentEnd {
-			acc = acc << 8 | self.bytes[i] as U64
+			acc = (acc << 8) | (self.bytes[i] as U64)
 			i += 1
 		}
 		.Ok(acc as I64)
@@ -483,22 +513,22 @@ def DerDoc {
 		if t == 30u64 {
 			// BMPString is big-endian UTF-16.
 			let len = n.contentEnd - n.contentStart
-			if len & 1 != 0 {
+			if (len & 1) != 0 {
 				return .Err(Asn1Error.At(.InvalidDer, "BMPString has odd byte length", n.contentStart))
 			}
 			let out = List[U8].WithCapacity(len)
 			var i = n.contentStart
 			for i < n.contentEnd {
-				let cp = self.bytes[i] as I64 << 8 | self.bytes[i + 1] as I64
+				let cp = ((self.bytes[i] as I64) << 8) | (self.bytes[i + 1] as I64)
 				if cp < 0x80 {
 					out.Push(cp as U8)
 				} else if cp < 0x800 {
-					out.Push((0xC0 | cp >> 6) as U8)
-					out.Push((0x80 | cp & 0x3F) as U8)
+					out.Push((0xC0 | (cp >> 6)) as U8)
+					out.Push((0x80 | (cp & 0x3F)) as U8)
 				} else {
-					out.Push((0xE0 | cp >> 12) as U8)
-					out.Push((0x80 | cp >> 6 & 0x3F) as U8)
-					out.Push((0x80 | cp & 0x3F) as U8)
+					out.Push((0xE0 | (cp >> 12)) as U8)
+					out.Push((0x80 | ((cp >> 6) & 0x3F)) as U8)
+					out.Push((0x80 | (cp & 0x3F)) as U8)
 				}
 				i += 2
 			}
@@ -510,7 +540,7 @@ def DerDoc {
 	/// Decodes a `UTCTime` or `GeneralizedTime` node into its raw ASCII timestamp string.
 	pub fun DecodeTime(self, id: NodeId) -> String ! Asn1Error {
 		let n = self.nodes[id as I64]
-		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 23u64 && n.tagNumber != 24u64 {
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || (n.tagNumber != 23u64 && n.tagNumber != 24u64) {
 			return .Err(Asn1Error.At(.InvalidDer, "expected UTCTime or GeneralizedTime", n.headerStart))
 		}
 		.Ok(String.FromBytes(self.bytes.AsSlice()[n.contentStart..n.contentEnd]))

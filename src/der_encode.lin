@@ -15,7 +15,7 @@ pub fun AppendDerLength(dst: List[U8], length: I64) {
 		dst.Push(length as U8)
 		return
 	}
-	var tmp = List[U8].WithCapacity(8)
+	let tmp = List[U8].WithCapacity(8)
 	var v = length as U64
 	for v > 0u64 {
 		tmp.Push((v & 0xFFu64) as U8)
@@ -52,15 +52,15 @@ pub fun EncodeSet(content: Slice[U8]) -> List[U8] {
 pub fun EncodeContext(tagNum: I64, content: Slice[U8]) -> List[U8] {
 	let out = List[U8].WithCapacity(content.Len() + 12)
 	if tagNum >= 0 && tagNum < 31 {
-		out.Push(TAG_CLASS_CONTEXT | TAG_CONSTRUCTED | tagNum as U8)
+		out.Push(TAG_CLASS_CONTEXT | TAG_CONSTRUCTED | (tagNum as U8))
 	} else {
 		out.Push(TAG_CLASS_CONTEXT | TAG_CONSTRUCTED | 0x1Fu8)
-		var tmp = List[U8].WithCapacity(10)
+		let tmp = List[U8].WithCapacity(10)
 		var v = tagNum as U64
 		tmp.Push((v & 0x7Fu64) as U8)
 		v = v >> 7
 		for v > 0u64 {
-			tmp.Push((v & 0x7Fu64 | 0x80u64) as U8)
+			tmp.Push(((v & 0x7Fu64) | 0x80u64) as U8)
 			v = v >> 7
 		}
 		var i = tmp.Len() - 1
@@ -88,12 +88,14 @@ pub fun EncodeNull() -> List[U8] {
 /// Encodes a signed two's-complement big-endian byte sequence as a minimal DER `INTEGER`.
 pub fun EncodeSignedIntegerBytes(raw: Slice[U8]) -> List[U8] {
 	let n = raw.Len()
-	if n == 0 { return [TAG_INTEGER, 1u8, 0u8] }
+	if n == 0 {
+		return [TAG_INTEGER, 1u8, 0u8]
+	}
 	var start: I64 = 0
 	for start + 1 < n {
 		let b0 = raw[start]
 		let b1 = raw[start + 1]
-		if b0 == 0x00u8 && b1 & 0x80u8 == 0u8 || b0 == 0xFFu8 && b1 & 0x80u8 != 0u8 {
+		if (b0 == 0x00u8 && (b1 & 0x80u8) == 0u8) || (b0 == 0xFFu8 && (b1 & 0x80u8) != 0u8) {
 			start += 1
 		} else {
 			break
@@ -109,8 +111,10 @@ pub fun EncodeUnsignedIntegerBytes(raw: Slice[U8]) -> List[U8] {
 	for start < n && raw[start] == 0u8 {
 		start += 1
 	}
-	if start == n { return [TAG_INTEGER, 1u8, 0u8] }
-	let needPad = raw[start] & 0x80u8 != 0u8
+	if start == n {
+		return [TAG_INTEGER, 1u8, 0u8]
+	}
+	let needPad = (raw[start] & 0x80u8) != 0u8
 	let len = n - start + (if needPad { 1 } else { 0 })
 	let out = List[U8].WithCapacity(len + 10)
 	out.Push(TAG_INTEGER)
@@ -128,7 +132,7 @@ pub fun EncodeI64(value: I64) -> List[U8] {
 	let u = value as U64
 	var shift: I64 = 56
 	for shift >= 0 {
-		buf.Push((u >> shift as U64 & 0xFFu64) as U8)
+		buf.Push(((u >> (shift as U64)) & 0xFFu64) as U8)
 		shift -= 8
 	}
 	EncodeSignedIntegerBytes(buf.AsSlice())

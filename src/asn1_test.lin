@@ -56,11 +56,23 @@ fun TestMakeSampleCertDer() -> List[U8] {
 	let spki = TestMakeSpkiDer(OID_EC_PUBLIC_KEY, OID_SM2)
 	let serial: List[U8] = [0x01u8, 0xABu8, 0xCDu8, 0xEFu8]
 	let sans: List[String] = ["sm2.example.com", "192.168.1.10"]
-	match BuildSelfSignedCertDer("sm2.example.com", "Lin Test SM2 CA", serial.AsSlice(), "260101000000Z", "270101000000Z", spki.AsSlice(), OID_SM2_WITH_SM3, sans, true, KEY_USAGE_DIGITAL_SIGNATURE | KEY_USAGE_KEY_CERT_SIGN | KEY_USAGE_CRL_SIGN, (tbs: Slice[U8]) => {
-		let sig: List[U8] = [0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x01u8, 0x02u8, 0x01u8, 0x02u8]
-		_ = tbs.Len()
-		.Ok(sig)
-	}) {
+	match BuildSelfSignedCertDer(
+		"sm2.example.com",
+		"Lin Test SM2 CA",
+		serial.AsSlice(),
+		"260101000000Z",
+		"270101000000Z",
+		spki.AsSlice(),
+		OID_SM2_WITH_SM3,
+		sans,
+		true,
+		KEY_USAGE_DIGITAL_SIGNATURE | KEY_USAGE_KEY_CERT_SIGN | KEY_USAGE_CRL_SIGN,
+		(tbs: Slice[U8]) => {
+			let sig: List[U8] = [0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x01u8, 0x02u8, 0x01u8, 0x02u8]
+			_ = tbs.Len()
+			.Ok(sig)
+		},
+	) {
 		.Ok(der) => der
 		.Err(e) => panic ("BuildSelfSignedCertDer: " + e.ToString())
 	}
@@ -306,7 +318,10 @@ fun TestDerPrimitivesRoundTrip(t: ^testing.Test) {
 	t.Equal(t.AssertOk(dFalse.DecodeBool(dFalse.Root())), false)
 
 	// INTEGER edge values
-	let vals: List[I64] = [0, 1, -1, 127, 128, -128, -129, 32767, -32768, 9223372036854775807, -9223372036854775807 - 1]
+	let vals: List[I64] = [
+		0, 1, -1, 127, 128, -128, -129, 32767, -32768, 9223372036854775807,
+		-9223372036854775807 - 1,
+	]
 	var i: I64 = 0
 	for i < vals.Len() {
 		let enc = EncodeI64(vals[i])
@@ -385,7 +400,12 @@ fun TestDerPrimitivesRoundTrip(t: ^testing.Test) {
 
 @Test
 fun TestOidRegistryAndDifferentialRoundTrip(t: ^testing.Test) {
-	let known: List[String] = [OID_RSA_ENCRYPTION, OID_SHA256_WITH_RSA, OID_EC_PUBLIC_KEY, OID_SECP256R1, OID_ECDSA_WITH_SHA256, OID_ED25519, OID_SM2, OID_SM3, OID_SM2_WITH_SM3, OID_SM4, OID_SM4_CBC, OID_SM4_GCM, OID_ML_KEM_512, OID_ML_KEM_768, OID_ML_KEM_1024, OID_ML_DSA_44, OID_ML_DSA_65, OID_ML_DSA_87]
+	let known: List[String] = [
+		OID_RSA_ENCRYPTION, OID_SHA256_WITH_RSA, OID_EC_PUBLIC_KEY, OID_SECP256R1,
+		OID_ECDSA_WITH_SHA256, OID_ED25519, OID_SM2, OID_SM3, OID_SM2_WITH_SM3, OID_SM4,
+		OID_SM4_CBC, OID_SM4_GCM, OID_ML_KEM_512, OID_ML_KEM_768, OID_ML_KEM_1024, OID_ML_DSA_44,
+		OID_ML_DSA_65, OID_ML_DSA_87,
+	]
 	var i: I64 = 0
 	for i < known.Len() {
 		let oid = known[i]
@@ -405,11 +425,15 @@ fun TestOidRegistryAndDifferentialRoundTrip(t: ^testing.Test) {
 	var seed: U64 = 0x517CC1B727220A95u64
 	var k: I64 = 0
 	for k < 200 {
-		seed = seed ^ seed << 13
-		seed = seed ^ seed >> 7
-		seed = seed ^ seed << 17
+		seed = seed ^ (seed << 13)
+		seed = seed ^ (seed >> 7)
+		seed = seed ^ (seed << 17)
 		let a0 = seed % 3u64
-		let a1 = if a0 < 2u64 { (seed >> 8) % 40u64 } else { (seed >> 8) % 10000u64 }
+		let a1 = if a0 < 2u64 {
+			(seed >> 8) % 40u64
+		} else {
+			(seed >> 8) % 10000u64
+		}
 		let extraCount = ((seed >> 24) % 6u64) as I64
 		let sb = StringBuilder.WithCapacity(48)
 		sb.Append(a0.ToString())
@@ -417,9 +441,9 @@ fun TestOidRegistryAndDifferentialRoundTrip(t: ^testing.Test) {
 		sb.Append(a1.ToString())
 		var e: I64 = 0
 		for e < extraCount {
-			seed = seed ^ seed << 13
-			seed = seed ^ seed >> 7
-			seed = seed ^ seed << 17
+			seed = seed ^ (seed << 13)
+			seed = seed ^ (seed >> 7)
+			seed = seed ^ (seed << 17)
 			let arc = seed % 10000000u64
 			sb.Append(".")
 			sb.Append(arc.ToString())

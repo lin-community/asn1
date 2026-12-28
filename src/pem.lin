@@ -5,7 +5,9 @@ import std.encoding
 fun IsValidPemLabel(label: String) -> Bool {
 	let raw = label.Bytes()
 	let n = raw.Len()
-	if n == 0 || n > 128 { return false }
+	if n == 0 || n > 128 {
+		return false
+	}
 	if raw[0] == b'-' || raw[n - 1] == b'-' || raw[0] == b' ' || raw[n - 1] == b' ' {
 		return false
 	}
@@ -13,39 +15,56 @@ fun IsValidPemLabel(label: String) -> Bool {
 	for i < n {
 		let b = raw[i]
 		// Printable ASCII 0x20..=0x7E only.
-		if b < 0x20u8 || b > 0x7Eu8 { return false }
+		if b < 0x20u8 || b > 0x7Eu8 {
+			return false
+		}
 		// Reject consecutive hyphens or embedded "-----".
-		if b == b'-' && i + 1 < n && raw[i + 1] == b'-' { return false }
+		if b == b'-' && i + 1 < n && raw[i + 1] == b'-' {
+			return false
+		}
 		i += 1
 	}
 	true
 }
 
+@NoGC
 fun TrimTrailingCr(line: Slice[U8]) -> Slice[U8] {
 	let n = line.Len()
-	if n > 0 && line[n - 1] == b'\r' { return line[0..n - 1] }
+	if n > 0 && line[n - 1] == b'\r' {
+		return line[0..n - 1]
+	}
 	line
 }
 
+@NoGC
 fun SliceStartsWith(hay: Slice[U8], prefix: Slice[U8]) -> Bool {
 	let pn = prefix.Len()
-	if hay.Len() < pn { return false }
+	if hay.Len() < pn {
+		return false
+	}
 	var i: I64 = 0
 	for i < pn {
-		if hay[i] != prefix[i] { return false }
+		if hay[i] != prefix[i] {
+			return false
+		}
 		i += 1
 	}
 	true
 }
 
+@NoGC
 fun SliceEndsWith(hay: Slice[U8], suffix: Slice[U8]) -> Bool {
 	let sn = suffix.Len()
 	let hn = hay.Len()
-	if hn < sn { return false }
+	if hn < sn {
+		return false
+	}
 	let off = hn - sn
 	var i: I64 = 0
 	for i < sn {
-		if hay[off + i] != suffix[i] { return false }
+		if hay[off + i] != suffix[i] {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -58,20 +77,30 @@ fun ParseBoundaryLabel(line: Slice[U8], prefix: Slice[U8]) -> ?String {
 	}
 	let start = prefix.Len()
 	let end = line.Len() - suffix.Len()
-	if end <= start { return .None }
+	if end <= start {
+		return .None
+	}
 	let label = String.FromBytes(line[start..end])
-	if !IsValidPemLabel(label) { return .None }
+	if !IsValidPemLabel(label) {
+		return .None
+	}
 	.Some(label)
 }
 
+@NoGC
 fun IsStrictBase64Line(line: Slice[U8]) -> Bool {
 	let n = line.Len()
-	if n == 0 { return false }
+	if n == 0 {
+		return false
+	}
 	var i: I64 = 0
 	for i < n {
 		let b = line[i]
-		let ok = b >= b'A' && b <= b'Z' || b >= b'a' && b <= b'z' || b >= b'0' && b <= b'9' || b == b'+' || b == b'/' || b == b'='
-		if !ok { return false }
+		let ok = (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') ||
+			b == b'+' || b == b'/' || b == b'='
+		if !ok {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -98,7 +127,7 @@ pub fun DecodeAllPemWithLimits(text: String, limits: Asn1Limits) -> List[PemBloc
 	var pos: I64 = 0
 	var inBlock = false
 	var curLabel = ""
-	var body = List[U8].New()
+	let body = List[U8].WithCapacity(n)
 	var totalDecoded: I64 = 0
 	for pos < n {
 		let lineStart = pos
@@ -128,7 +157,11 @@ pub fun DecodeAllPemWithLimits(text: String, limits: Asn1Limits) -> List[PemBloc
 			match ParseBoundaryLabel(line, endPrefix) {
 				.Some(endLabel) => {
 					if endLabel != curLabel {
-						return .Err(Asn1Error.At(.InvalidPem, "PEM END label '" + endLabel + "' does not match BEGIN label '" + curLabel + "'", lineStart))
+						return .Err(Asn1Error.At(
+							.InvalidPem,
+							"PEM END label '" + endLabel + "' does not match BEGIN label '" + curLabel + "'",
+							lineStart,
+						))
 					}
 					if body.Len() == 0 {
 						return .Err(Asn1Error.At(.InvalidPem, "empty PEM body", lineStart))
@@ -201,7 +234,10 @@ pub fun DecodePemWithLimits(text: String, expectedLabel: String, limits: Asn1Lim
 		.Ok(blocks) => {
 			let first = blocks[0]
 			if expectedLabel.Len() > 0 && first.label != expectedLabel {
-				return .Err(Asn1Error.New(.InvalidPem, "PEM label mismatch: expected '" + expectedLabel + "', got '" + first.label + "'"))
+				return .Err(Asn1Error.New(
+					.InvalidPem,
+					"PEM label mismatch: expected '" + expectedLabel + "', got '" + first.label + "'",
+				))
 			}
 			.Ok(first)
 		}
