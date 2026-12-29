@@ -1,4 +1,6 @@
-//! Canonical ASN.1 DER encoding helpers.
+//! Canonical ASN.1 DER encoding helpers, ergonomic `DerBuilder`, and PKCS#8 (RFC 5958) codec.
+
+import std.crypto
 
 fun AppendSlice(dst: List[U8], src: Slice[U8]) {
 	dst.AppendSlice(src)
@@ -43,15 +45,15 @@ pub fun EncodeSet(content: Slice[U8]) -> List[U8] {
 	EncodeTlv(TAG_SET, content)
 }
 
-/// Encodes a context-specific constructed tag `[tagNum]` wrapping `content`.
-pub fun EncodeContext(tagNum: I64, content: Slice[U8]) -> List[U8] {
+fun EncodeContextWithFlag(tagNum: I64, constructedFlag: U8, content: Slice[U8]) -> List[U8] {
 	let out = List[U8].WithCapacity(content.Len() + 12)
-	if tagNum >= 0 && tagNum < 31 {
-		out.Push(TAG_CLASS_CONTEXT | TAG_CONSTRUCTED | (tagNum as U8))
+	let tn: U64 = if tagNum < 0 { 0u64 } else { tagNum as U64 }
+	if tn < 31u64 {
+		out.Push(TAG_CLASS_CONTEXT | constructedFlag | (tn as U8))
 	} else {
-		out.Push(TAG_CLASS_CONTEXT | TAG_CONSTRUCTED | 0x1Fu8)
+		out.Push(TAG_CLASS_CONTEXT | constructedFlag | 0x1Fu8)
 		let tmp = List[U8].WithCapacity(10)
-		var v = tagNum as U64
+		var v = tn
 		tmp.Push((v & 0x7Fu64) as U8)
 		v = v >> 7
 		for v > 0u64 {
@@ -67,6 +69,16 @@ pub fun EncodeContext(tagNum: I64, content: Slice[U8]) -> List[U8] {
 	AppendDerLength(out, content.Len())
 	AppendSlice(out, content)
 	out
+}
+
+/// Encodes a context-specific constructed tag `[tagNum]` wrapping `content`.
+pub fun EncodeContext(tagNum: I64, content: Slice[U8]) -> List[U8] {
+	EncodeContextWithFlag(tagNum, TAG_CONSTRUCTED, content)
+}
+
+/// Encodes a context-specific primitive tag `[tagNum] IMPLICIT` wrapping `content`.
+pub fun EncodeImplicitContext(tagNum: I64, content: Slice[U8]) -> List[U8] {
+	EncodeContextWithFlag(tagNum, 0u8, content)
 }
 
 /// Encodes a DER `BOOLEAN` (`0xFF` for true, `0x00` for false).
@@ -179,4 +191,284 @@ pub fun EncodeUtcTime(s: String) -> List[U8] {
 /// Encodes a DER `GeneralizedTime` (`YYYYMMDDHHMMSSZ`).
 pub fun EncodeGeneralizedTime(s: String) -> List[U8] {
 	EncodeTlv(TAG_GENERALIZED_TIME, s.Bytes())
+}
+
+/// Ergonomic canonical DER builder for composing nested TLV structures without manual byte stitching.
+pub struct DerBuilder {
+	buf: List[U8]
+}
+
+def DerBuilder {
+	/// Creates a new empty `DerBuilder` with default initial capacity.
+	pub fun New() -> DerBuilder {
+		DerBuilder{ buf: List[U8].WithCapacity(64) }
+	}
+
+	/// Creates a new empty `DerBuilder` pre-sized to `cap` bytes.
+	pub fun WithCapacity(cap: I64) -> DerBuilder {
+		let c = if cap < 0 { 0 } else { cap }
+		DerBuilder{ buf: List[U8].WithCapacity(c) }
+	}
+
+	/// Appends pre-encoded DER bytes verbatim.
+	pub fun WriteRaw(self, raw: Slice[U8]) {
+		self.buf.AppendSlice(raw)
+	}
+
+	/// Appends a canonical DER `BOOLEAN`.
+	pub fun WriteBool(self, v: Bool) {
+		self.buf.AppendSlice(EncodeBool(v).AsSlice())
+	}
+
+	/// Appends a canonical DER `INTEGER` from an `I64`.
+	pub fun WriteI64(self, value: I64) {
+		self.buf.AppendSlice(EncodeI64(value).AsSlice())
+	}
+
+	/// Appends a canonical positive DER `INTEGER` from big-endian unsigned bytes.
+	pub fun WriteUnsignedInt(self, raw: Slice[U8]) {
+		self.buf.AppendSlice(EncodeUnsignedIntegerBytes(raw).AsSlice())
+	}
+
+	/// Appends a canonical DER `NULL`.
+	pub fun WriteNull(self) {
+		self.buf.Push(TAG_NULL)
+		self.buf.Push(0u8)
+	}
+
+	/// Appends a canonical DER `OBJECT IDENTIFIER`.
+	pub fun WriteOid(self, oid: String) -> Unit ! Asn1Error {
+		match EncodeOidTlv(oid) {
+			.Ok(tlv) => {
+				self.buf.AppendSlice(tlv.AsSlice())
+				.Ok(.())
+			}
+			.Err(e) => .Err(e)
+		}
+	}
+
+	/// Appends a canonical DER `OCTET STRING`.
+	pub fun WriteOctetString(self, data: Slice[U8]) {
+		self.buf.AppendSlice(EncodeOctetString(data).AsSlice())
+	}
+
+	/// Appends a canonical DER `BIT STRING` (`unusedBits` in `0..=7`).
+	pub fun WriteBitString(self, data: Slice[U8], unusedBits: U8) {
+		self.buf.AppendSlice(EncodeBitString(data, unusedBits).AsSlice())
+	}
+
+	/// Appends a canonical DER `UTF8String`.
+	pub fun WriteUtf8String(self, s: String) {
+		self.buf.AppendSlice(EncodeUtf8String(s).AsSlice())
+	}
+
+	/// Appends a canonical DER `PrintableString`.
+	pub fun WritePrintableString(self, s: String) {
+		self.buf.AppendSlice(EncodePrintableString(s).AsSlice())
+	}
+
+	/// Appends a canonical DER `IA5String`.
+	pub fun WriteIa5String(self, s: String) {
+		self.buf.AppendSlice(EncodeIa5String(s).AsSlice())
+	}
+
+	/// Appends a canonical DER `UTCTime`.
+	pub fun WriteUtcTime(self, s: String) {
+		self.buf.AppendSlice(EncodeUtcTime(s).AsSlice())
+	}
+
+	/// Appends a canonical DER `GeneralizedTime`.
+	pub fun WriteGeneralizedTime(self, s: String) {
+		self.buf.AppendSlice(EncodeGeneralizedTime(s).AsSlice())
+	}
+
+	/// Appends a canonical DER `SEQUENCE` whose contents are populated by `buildFn`.
+	pub fun WriteSequence(self, buildFn: (DerBuilder) -> Unit ! Asn1Error) -> Unit ! Asn1Error {
+		let child = DerBuilder.New()
+		match buildFn(child) {
+			.Ok(_) => {}
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+		self.buf.AppendSlice(EncodeSequence(child.AsSlice()).AsSlice())
+		.Ok(.())
+	}
+
+	/// Appends a canonical DER `SET` whose contents are populated by `buildFn`.
+	pub fun WriteSet(self, buildFn: (DerBuilder) -> Unit ! Asn1Error) -> Unit ! Asn1Error {
+		let child = DerBuilder.New()
+		match buildFn(child) {
+			.Ok(_) => {}
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+		self.buf.AppendSlice(EncodeSet(child.AsSlice()).AsSlice())
+		.Ok(.())
+	}
+
+	/// Appends a constructed context-specific tag `[tagNum]` populated by `buildFn`.
+	pub fun WriteContext(self, tagNum: I64, buildFn: (DerBuilder) -> Unit ! Asn1Error) -> Unit ! Asn1Error {
+		let child = DerBuilder.New()
+		match buildFn(child) {
+			.Ok(_) => {}
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+		self.buf.AppendSlice(EncodeContext(tagNum, child.AsSlice()).AsSlice())
+		.Ok(.())
+	}
+
+	/// Appends a primitive context-specific tag `[tagNum] IMPLICIT` with `content`.
+	pub fun WriteImplicitContext(self, tagNum: I64, content: Slice[U8]) {
+		self.buf.AppendSlice(EncodeImplicitContext(tagNum, content).AsSlice())
+	}
+
+	/// Returns the current encoded byte length.
+	pub fun Len(self) -> I64 {
+		self.buf.Len()
+	}
+
+	/// Returns a read-only slice view of the accumulated DER bytes.
+	pub fun AsSlice(self) -> Slice[U8] {
+		self.buf.AsSlice()
+	}
+
+	/// Returns a fresh copy of the accumulated DER bytes.
+	pub fun Build(self) -> List[U8] {
+		let out = List[U8].WithCapacity(self.buf.Len())
+		out.AppendSlice(self.buf.AsSlice())
+		out
+	}
+
+	/// Securely overwrites the internal buffer with zeros (useful when encoding secret keys).
+	pub fun Zeroize(self) {
+		crypto.Zeroize(self.buf.AsSlice())
+	}
+}
+
+/// Parsed RFC 5958 / PKCS#8 `PrivateKeyInfo` (v1) structure.
+pub struct Pkcs8PrivateKeyInfo {
+	pub version: I64
+	pub algorithmOid: String
+	pub paramOid: String
+	pub hasNullParam: Bool
+	pub privateKey: List[U8]
+}
+
+def Pkcs8PrivateKeyInfo {
+	/// Securely overwrites the private key bytes in memory with zeros.
+	pub fun Zeroize(self) {
+		crypto.Zeroize(self.privateKey.AsSlice())
+	}
+}
+
+/// Encodes a canonical DER PKCS#8 v1 `PrivateKeyInfo` (`SEQUENCE { version 0, AlgorithmIdentifier, OCTET STRING }`).
+/// When `paramOid` is non-empty, it is encoded as the algorithm parameter OID; otherwise, if
+/// `OidUsesNullParams(algorithmOid)` is true, an explicit DER `NULL` parameter is included.
+pub fun EncodePkcs8PrivateKeyDer(
+	algorithmOid: String,
+	paramOid: String,
+	privateKey: Slice[U8],
+) -> List[U8] ! Asn1Error {
+	let alg = DerBuilder.WithCapacity(32)
+	match alg.WriteOid(algorithmOid) {
+		.Ok(_) => {}
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	if paramOid.Len() > 0 {
+		match alg.WriteOid(paramOid) {
+			.Ok(_) => {}
+			.Err(e) => {
+				return .Err(e)
+			}
+		}
+	} else if OidUsesNullParams(algorithmOid) {
+		alg.WriteNull()
+	}
+	let algSeq = EncodeSequence(alg.AsSlice())
+	let seq = DerBuilder.WithCapacity(privateKey.Len() + algSeq.Len() + 16)
+	seq.WriteI64(0)
+	seq.WriteRaw(algSeq.AsSlice())
+	seq.WriteOctetString(privateKey)
+	let out = EncodeSequence(seq.AsSlice())
+	seq.Zeroize()
+	.Ok(out)
+}
+
+/// Strictly parses a DER-encoded PKCS#8 / RFC 5958 `PrivateKeyInfo` (v1 or v2) with `limits`.
+pub fun ParsePkcs8PrivateKeyDerWithLimits(der: Slice[U8], limits: Asn1Limits) -> Pkcs8PrivateKeyInfo ! Asn1Error {
+	let doc = match ParseDerWithLimits(der, limits) {
+		.Ok(d) => d
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	if !doc.IsSequence(doc.root) {
+		return .Err(Asn1Error.New(.InvalidDer, "PKCS#8 PrivateKeyInfo must be SEQUENCE"))
+	}
+	let parts = doc.Children(doc.root)
+	if parts.Len() < 3 || parts.Len() > 5 {
+		return .Err(Asn1Error.New(.InvalidDer, "PKCS#8 PrivateKeyInfo must have 3..5 fields"))
+	}
+	let version = match doc.DecodeI64(parts[0]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	if version != 0 && version != 1 {
+		return .Err(Asn1Error.New(.InvalidDer, "unsupported PKCS#8 version: " + version.ToString()))
+	}
+	let algId = parts[1]
+	if !doc.IsSequence(algId) {
+		return .Err(Asn1Error.New(.InvalidDer, "PKCS#8 privateKeyAlgorithm must be SEQUENCE"))
+	}
+	let algParts = doc.Children(algId)
+	if algParts.Len() < 1 || algParts.Len() > 2 {
+		return .Err(Asn1Error.New(.InvalidDer, "PKCS#8 privateKeyAlgorithm must have 1 or 2 elements"))
+	}
+	let algOid = match doc.DecodeOid(algParts[0]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	var paramOid = ""
+	var hasNullParam = false
+	if algParts.Len() == 2 {
+		let pn = doc.nodes[algParts[1] as I64]
+		if pn.tagClass == TAG_CLASS_UNIVERSAL && !pn.constructed && pn.tagNumber == 6u64 {
+			paramOid = match doc.DecodeOid(algParts[1]) {
+				.Ok(v) => v
+				.Err(e) => {
+					return .Err(e)
+				}
+			}
+		} else if pn.tagClass == TAG_CLASS_UNIVERSAL && !pn.constructed && pn.tagNumber == 5u64 {
+			hasNullParam = true
+		}
+	}
+	let privKey = match doc.DecodeOctetString(parts[2]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	.Ok(Pkcs8PrivateKeyInfo{
+		version: version
+		algorithmOid: algOid
+		paramOid: paramOid
+		hasNullParam: hasNullParam
+		privateKey: privKey
+	})
+}
+
+/// Strictly parses a DER-encoded PKCS#8 `PrivateKeyInfo` using default `Asn1Limits`.
+pub fun ParsePkcs8PrivateKeyDer(der: Slice[U8]) -> Pkcs8PrivateKeyInfo ! Asn1Error {
+	ParsePkcs8PrivateKeyDerWithLimits(der, Asn1Limits.Default())
 }

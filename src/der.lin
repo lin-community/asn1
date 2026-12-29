@@ -36,12 +36,12 @@ fun ValidatePrimitiveDer(
 		if b != 0x00u8 && b != 0xFFu8 {
 			return .Err(Asn1Error.At(.NonCanonical, "BOOLEAN value must be 0x00 or 0xFF in DER", contentStart))
 		}
-	} else if tagNum == 2u64 {
+	} else if tagNum == 2u64 || tagNum == 10u64 {
 		if constructed {
-			return .Err(Asn1Error.At(.NonCanonical, "constructed INTEGER forbidden in DER", contentStart))
+			return .Err(Asn1Error.At(.NonCanonical, "constructed INTEGER/ENUMERATED forbidden in DER", contentStart))
 		}
 		if len == 0 {
-			return .Err(Asn1Error.At(.InvalidDer, "empty INTEGER content", contentStart))
+			return .Err(Asn1Error.At(.InvalidDer, "empty INTEGER/ENUMERATED content", contentStart))
 		}
 		if len >= 2 {
 			let b0 = raw[contentStart]
@@ -90,10 +90,15 @@ fun ValidatePrimitiveDer(
 			return .Err(Asn1Error.At(.NonCanonical, "constructed OID forbidden in DER", contentStart))
 		}
 		return ValidateOidContent(raw[contentStart..contentEnd], contentStart)
-	} else if tagNum == 12u64 || tagNum == 19u64 || tagNum == 20u64 || tagNum == 22u64 ||
-			tagNum == 23u64 || tagNum == 24u64 || tagNum == 30u64 {
+	} else if tagNum == 7u64 || tagNum == 12u64 || tagNum == 18u64 || tagNum == 19u64 ||
+			tagNum == 20u64 || tagNum == 21u64 || tagNum == 22u64 || tagNum == 23u64 ||
+			tagNum == 24u64 || tagNum == 25u64 || tagNum == 26u64 || tagNum == 27u64 ||
+			tagNum == 28u64 || tagNum == 30u64 {
 		if constructed {
 			return .Err(Asn1Error.At(.NonCanonical, "constructed string/time forbidden in DER", contentStart))
+		}
+		if tagNum == 30u64 && (len & 1) != 0 {
+			return .Err(Asn1Error.At(.InvalidDer, "BMPString has odd byte length", contentStart))
 		}
 	} else if tagNum == 16u64 || tagNum == 17u64 {
 		if !constructed {
@@ -410,12 +415,36 @@ def DerDoc {
 
 	/// Returns true when node `id` is a universal `SEQUENCE`.
 	pub fun IsSequence(self, id: NodeId) -> Bool {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return false
+		}
 		let n = self.nodes[id as I64]
 		n.tagClass == TAG_CLASS_UNIVERSAL && n.constructed && n.tagNumber == 16u64
 	}
 
+	/// Returns true when node `id` is a universal `SET`.
+	pub fun IsSet(self, id: NodeId) -> Bool {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return false
+		}
+		let n = self.nodes[id as I64]
+		n.tagClass == TAG_CLASS_UNIVERSAL && n.constructed && n.tagNumber == 17u64
+	}
+
+	/// Returns true when node `id` has universal tag number `tagNum`.
+	pub fun IsUniversal(self, id: NodeId, tagNum: U64) -> Bool {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return false
+		}
+		let n = self.nodes[id as I64]
+		n.tagClass == TAG_CLASS_UNIVERSAL && n.tagNumber == tagNum
+	}
+
 	/// Decodes a universal `BOOLEAN` node.
 	pub fun DecodeBool(self, id: NodeId) -> Bool ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
 		let n = self.nodes[id as I64]
 		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 1u64 {
 			return .Err(Asn1Error.At(.InvalidDer, "expected BOOLEAN", n.headerStart))
@@ -425,6 +454,9 @@ def DerDoc {
 
 	/// Decodes a universal `INTEGER` node as an `I64`.
 	pub fun DecodeI64(self, id: NodeId) -> I64 ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
 		let n = self.nodes[id as I64]
 		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 2u64 {
 			return .Err(Asn1Error.At(.InvalidDer, "expected INTEGER", n.headerStart))
@@ -449,6 +481,9 @@ def DerDoc {
 
 	/// Decodes a universal `INTEGER` node as raw minimal two's-complement bytes.
 	pub fun DecodeIntegerBytes(self, id: NodeId) -> List[U8] ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
 		let n = self.nodes[id as I64]
 		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 2u64 {
 			return .Err(Asn1Error.At(.InvalidDer, "expected INTEGER", n.headerStart))
@@ -460,6 +495,9 @@ def DerDoc {
 
 	/// Decodes a universal `BIT STRING` node into unused bit count and payload bytes.
 	pub fun DecodeBitString(self, id: NodeId) -> DerBitString ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
 		let n = self.nodes[id as I64]
 		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 3u64 {
 			return .Err(Asn1Error.At(.InvalidDer, "expected BIT STRING", n.headerStart))
@@ -473,6 +511,9 @@ def DerDoc {
 
 	/// Decodes a universal `OCTET STRING` node into owned bytes.
 	pub fun DecodeOctetString(self, id: NodeId) -> List[U8] ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
 		let n = self.nodes[id as I64]
 		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 4u64 {
 			return .Err(Asn1Error.At(.InvalidDer, "expected OCTET STRING", n.headerStart))
@@ -484,6 +525,9 @@ def DerDoc {
 
 	/// Validates that node `id` is a universal `NULL`.
 	pub fun DecodeNull(self, id: NodeId) -> Unit ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
 		let n = self.nodes[id as I64]
 		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 5u64 {
 			return .Err(Asn1Error.At(.InvalidDer, "expected NULL", n.headerStart))
@@ -493,6 +537,9 @@ def DerDoc {
 
 	/// Decodes a universal `OBJECT IDENTIFIER` node into dotted string notation.
 	pub fun DecodeOid(self, id: NodeId) -> String ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
 		let n = self.nodes[id as I64]
 		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 6u64 {
 			return .Err(Asn1Error.At(.InvalidDer, "expected OBJECT IDENTIFIER", n.headerStart))
@@ -502,6 +549,9 @@ def DerDoc {
 
 	/// Decodes a DER string node (`UTF8String`, `PrintableString`, `T61String`, `IA5String`, `BMPString`).
 	pub fun DecodeString(self, id: NodeId) -> String ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
 		let n = self.nodes[id as I64]
 		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed {
 			return .Err(Asn1Error.At(.InvalidDer, "expected primitive string", n.headerStart))
@@ -511,7 +561,7 @@ def DerDoc {
 			return .Ok(String.FromBytes(self.bytes.AsSlice()[n.contentStart..n.contentEnd]))
 		}
 		if t == 30u64 {
-			// BMPString is big-endian UTF-16.
+			// BMPString is big-endian UCS-2 (no UTF-16 surrogates).
 			let len = n.contentEnd - n.contentStart
 			if (len & 1) != 0 {
 				return .Err(Asn1Error.At(.InvalidDer, "BMPString has odd byte length", n.contentStart))
@@ -520,6 +570,9 @@ def DerDoc {
 			var i = n.contentStart
 			for i < n.contentEnd {
 				let cp = ((self.bytes[i] as I64) << 8) | (self.bytes[i + 1] as I64)
+				if cp >= 0xD800 && cp <= 0xDFFF {
+					return .Err(Asn1Error.At(.InvalidDer, "BMPString contains invalid UTF-16 surrogate", i))
+				}
 				if cp < 0x80 {
 					out.Push(cp as U8)
 				} else if cp < 0x800 {
@@ -539,6 +592,9 @@ def DerDoc {
 
 	/// Decodes a `UTCTime` or `GeneralizedTime` node into its raw ASCII timestamp string.
 	pub fun DecodeTime(self, id: NodeId) -> String ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
 		let n = self.nodes[id as I64]
 		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || (n.tagNumber != 23u64 && n.tagNumber != 24u64) {
 			return .Err(Asn1Error.At(.InvalidDer, "expected UTCTime or GeneralizedTime", n.headerStart))

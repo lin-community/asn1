@@ -36,6 +36,9 @@ pub fun ParseX509SummaryWithLimits(der: Slice[U8], limits: Asn1Limits) -> X509Su
 			return .Err(e)
 		}
 	}
+	if sigBits.unusedBits != 0u8 {
+		return .Err(Asn1Error.New(.NonCanonical, "X.509 signatureValue BIT STRING must have 0 unused bits"))
+	}
 	let tbsParts = doc.Children(tbsId)
 	if tbsParts.Len() < 6 {
 		return .Err(Asn1Error.New(.InvalidDer, "TBSCertificate has too few fields"))
@@ -53,6 +56,9 @@ pub fun ParseX509SummaryWithLimits(der: Slice[U8], limits: Asn1Limits) -> X509Su
 				return .Err(e)
 			}
 		}
+		if rawVer == 0 {
+			return .Err(Asn1Error.New(.NonCanonical, "X.509 v1 version (0) is DEFAULT and must be omitted in DER"))
+		}
 		if rawVer < 0 || rawVer > 2 {
 			return .Err(Asn1Error.New(.InvalidDer, "unsupported X.509 version: " + rawVer.ToString()))
 		}
@@ -69,7 +75,28 @@ pub fun ParseX509SummaryWithLimits(der: Slice[U8], limits: Asn1Limits) -> X509Su
 		}
 	}
 	let serialHex = encoding.HexEncode(serialBytes.AsSlice())
-	// Skip tbs signature AlgorithmIdentifier (idx + 1)
+	// RFC 5280 §4.1.1.2 / §4.1.2.3: TBSCertificate.signature MUST match outer signatureAlgorithm.
+	let tbsSigAlg = match ParseAlgId(doc, tbsParts[idx + 1]) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(e)
+		}
+	}
+	if tbsSigAlg.oid != sigAlgOid || tbsSigAlg.paramOid != sigAlg.paramOid {
+		return .Err(Asn1Error.New(.InvalidDer, "X.509 TBSCertificate.signature does not match outer signatureAlgorithm"))
+	}
+	let tbsSigRaw = doc.FullBytes(tbsParts[idx + 1])
+	let outerSigRaw = doc.FullBytes(sigAlgId)
+	if tbsSigRaw.Len() != outerSigRaw.Len() {
+		return .Err(Asn1Error.New(.InvalidDer, "X.509 signatureAlgorithm DER mismatch between TBS and outer envelope"))
+	}
+	var smi: I64 = 0
+	for smi < tbsSigRaw.Len() {
+		if tbsSigRaw[smi] != outerSigRaw[smi] {
+			return .Err(Asn1Error.New(.InvalidDer, "X.509 signatureAlgorithm DER mismatch between TBS and outer envelope"))
+		}
+		smi += 1
+	}
 	let issuerCn = match ExtractCnFromName(doc, tbsParts[idx + 2]) {
 		.Ok(v) => v
 		.Err(e) => {
@@ -168,6 +195,20 @@ pub fun ParseX509SummaryWithLimits(der: Slice[U8], limits: Asn1Limits) -> X509Su
 					.Ok(v) => v
 					.Err(e) => {
 						return .Err(e)
+					}
+				}
+				if ep.Len() == 3 {
+					let isCrit = match doc.DecodeBool(ep[1]) {
+						.Ok(v) => v
+						.Err(e) => {
+							return .Err(e)
+						}
+					}
+					if !isCrit {
+						return .Err(Asn1Error.New(
+							.NonCanonical,
+							"X.509 Extension.critical FALSE is DEFAULT and must be omitted in DER",
+						))
 					}
 				}
 				let valIdx: I64 = if ep.Len() == 3 { 2 } else { 1 }

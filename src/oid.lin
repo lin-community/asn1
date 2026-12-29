@@ -275,26 +275,38 @@ pub fun EncodeOidTlv(oid: String) -> List[U8] ! Asn1Error {
 }
 
 /// Validates DER `OBJECT IDENTIFIER` content bytes without allocating a string.
+/// Rejects empty content, non-minimal VLQ leading `0x80`, truncated subidentifiers,
+/// and subidentifiers that overflow `U64`.
 pub fun ValidateOidContent(content: Slice[U8], baseOffset: I64) -> Unit ! Asn1Error {
 	let n = content.Len()
 	if n == 0 {
 		return .Err(Asn1Error.At(.InvalidOid, "empty OID content", baseOffset))
 	}
+	let maxU64: U64 = 0xFFFFFFFFFFFFFFFFu64
 	var i: I64 = 0
 	for i < n {
+		let subStart = i
 		let b = content[i]
 		if b == 0x80u8 {
 			return .Err(Asn1Error.At(.NonCanonical, "non-minimal OID subidentifier leading 0x80", baseOffset + i))
 		}
-		var cur = b
-		for (cur & 0x80u8) != 0u8 {
-			i += 1
+		var val: U64 = 0u64
+		var done = false
+		for !done {
 			if i >= n {
 				return .Err(Asn1Error.At(.InvalidOid, "truncated OID subidentifier", baseOffset + n))
 			}
-			cur = content[i]
+			let cur = content[i]
+			let chunk = (cur & 0x7Fu8) as U64
+			if val > ((maxU64 - chunk) >> 7) {
+				return .Err(Asn1Error.At(.InvalidOid, "OID subidentifier overflows U64", baseOffset + subStart))
+			}
+			val = (val << 7) | chunk
+			i += 1
+			if (cur & 0x80u8) == 0u8 {
+				done = true
+			}
 		}
-		i += 1
 	}
 	.Ok(.())
 }

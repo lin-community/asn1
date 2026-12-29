@@ -1,0 +1,309 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.encoding
+import std.testing
+
+@Test
+fun TestDerSecurityLengthEncodingCves(t: ^testing.Test) {
+	// 1. Indefinite length (0x80) on SEQUENCE, OCTET STRING, and context tag
+	let indefCases: List[List[U8]] = [
+		[0x30u8, 0x80u8, 0x00u8, 0x00u8],
+		[0x04u8, 0x80u8, 0x00u8, 0x00u8],
+		[0xA0u8, 0x80u8, 0x05u8, 0x00u8, 0x00u8, 0x00u8],
+	]
+	var i: I64 = 0
+	for i < indefCases.Len() {
+		AssertErrKind(t, t.AssertErr(ParseDer(indefCases[i].AsSlice())).kind, .NonCanonical, "indefinite len")
+		i += 1
+	}
+
+	// 2. Non-minimal definite lengths (< 128 in long form, or leading 0x00 in long form)
+	let nonMinZero: List[U8] = [0x05u8, 0x81u8, 0x00u8]
+	AssertErrKind(t, t.AssertErr(ParseDer(nonMinZero.AsSlice())).kind, .NonCanonical, "0x81 0x00 non-minimal")
+
+	let nonMin127 = List[U8].WithCapacity(130)
+	nonMin127.Push(0x04u8)
+	nonMin127.Push(0x81u8)
+	nonMin127.Push(0x7Fu8)
+	var k: I64 = 0
+	for k < 127 {
+		nonMin127.Push(0x41u8)
+		k += 1
+	}
+	AssertErrKind(t, t.AssertErr(ParseDer(nonMin127.AsSlice())).kind, .NonCanonical, "0x81 0x7F non-minimal")
+
+	let leadZero128 = List[U8].WithCapacity(132)
+	leadZero128.Push(0x04u8)
+	leadZero128.Push(0x82u8)
+	leadZero128.Push(0x00u8)
+	leadZero128.Push(0x80u8)
+	var m: I64 = 0
+	for m < 128 {
+		leadZero128.Push(0x42u8)
+		m += 1
+	}
+	AssertErrKind(t, t.AssertErr(ParseDer(leadZero128.AsSlice())).kind, .NonCanonical, "0x82 0x00 0x80 leading zero")
+
+	// Canonical 128-byte OCTET STRING (0x81 0x80) MUST succeed
+	let canon128 = List[U8].WithCapacity(131)
+	canon128.Push(0x04u8)
+	canon128.Push(0x81u8)
+	canon128.Push(0x80u8)
+	var c: I64 = 0
+	for c < 128 {
+		canon128.Push(0x42u8)
+		c += 1
+	}
+	let doc128 = t.AssertOk(ParseDer(canon128.AsSlice()))
+	t.Equal(doc128.Content(doc128.Root()).Len(), 128)
+}
+
+@Test
+fun TestDerSecurityIntegerEnumeratedAndBitStringCves(t: ^testing.Test) {
+	// Non-minimal INTEGER and ENUMERATED leading 0x00 / 0xFF
+	let badInts: List[List[U8]] = [
+		[0x02u8, 0x02u8, 0x00u8, 0x00u8], [0x02u8, 0x02u8, 0x00u8, 0x7Fu8],
+		[0x02u8, 0x02u8, 0xFFu8, 0x80u8], [0x02u8, 0x02u8, 0xFFu8, 0xFFu8],
+		[0x0Au8, 0x02u8, 0x00u8, 0x01u8], [0x0Au8, 0x02u8, 0xFFu8, 0xFEu8],
+		[0x22u8, 0x01u8, 0x00u8], [0x2Au8, 0x01u8, 0x00u8],
+	]
+	// constructed INTEGER
+	// constructed ENUMERATED
+	var i: I64 = 0
+	for i < badInts.Len() {
+		AssertErrKind(t, t.AssertErr(ParseDer(badInts[i].AsSlice())).kind, .NonCanonical, "non-minimal int/enum")
+		i += 1
+	}
+
+	// Minimal valid positive/negative boundary INTEGERs: 0x00 0x80 (+128), 0xFF 0x7F (-129)
+	let pos128: List[U8] = [0x02u8, 0x02u8, 0x00u8, 0x80u8]
+	let dPos = t.AssertOk(ParseDer(pos128.AsSlice()))
+	t.Equal(t.AssertOk(dPos.DecodeI64(dPos.Root())), 128)
+	let neg129: List[U8] = [0x02u8, 0x02u8, 0xFFu8, 0x7Fu8]
+	let dNeg = t.AssertOk(ParseDer(neg129.AsSlice()))
+	t.Equal(t.AssertOk(dNeg.DecodeI64(dNeg.Root())), -129)
+
+	// BIT STRING: unused bits > 7 (0x08, 0xFF) rejected as InvalidDer
+	let bs8: List[U8] = [0x03u8, 0x02u8, 0x08u8, 0x00u8]
+	AssertErrKind(t, t.AssertErr(ParseDer(bs8.AsSlice())).kind, .InvalidDer, "bitstring unused=8")
+	let bs255: List[U8] = [0x03u8, 0x02u8, 0xFFu8, 0x00u8]
+	AssertErrKind(t, t.AssertErr(ParseDer(bs255.AsSlice())).kind, .InvalidDer, "bitstring unused=255")
+
+	// BIT STRING: empty content with non-zero unused bits rejected as NonCanonical
+	let bsEmptyUnused: List[U8] = [0x03u8, 0x01u8, 0x01u8]
+	AssertErrKind(t, t.AssertErr(ParseDer(bsEmptyUnused.AsSlice())).kind, .NonCanonical, "empty bitstring unused=1")
+
+	// BIT STRING: non-zero padding bits rejected for EVERY unused count 1..=7
+	var u: U8 = 1u8
+	for u <= 7u8 {
+		let badBit: U8 = 1u8 << (u - 1u8)
+		let badBs: List[U8] = [0x03u8, 0x02u8, u, badBit]
+		AssertErrKind(t, t.AssertErr(ParseDer(badBs.AsSlice())).kind, .NonCanonical, "bitstring pad u=" + u.ToString())
+		// Clearing all lower `u` bits MUST pass
+		let goodByte: U8 = 0xFFu8 << u
+		let goodBs: List[U8] = [0x03u8, 0x02u8, u, goodByte]
+		let dGood = t.AssertOk(ParseDer(goodBs.AsSlice()))
+		t.Equal(t.AssertOk(dGood.DecodeBitString(dGood.Root())).unusedBits, u)
+		u += 1u8
+	}
+
+	// BMPString odd length and UTF-16 surrogate rejection
+	let oddBmp: List[U8] = [0x1Eu8, 0x03u8, 0x00u8, 0x41u8, 0x00u8]
+	AssertErrKind(t, t.AssertErr(ParseDer(oddBmp.AsSlice())).kind, .InvalidDer, "odd BMPString")
+	let surrBmp: List[U8] = [0x1Eu8, 0x02u8, 0xD8u8, 0x00u8]
+	let surrDoc = t.AssertOk(ParseDer(surrBmp.AsSlice()))
+	AssertErrKind(t, t.AssertErr(surrDoc.DecodeString(surrDoc.Root())).kind, .InvalidDer, "BMPString surrogate")
+}
+
+@Test
+fun TestDerSecurityOidOverflowDeepNestingAndTrailingGarbage(t: ^testing.Test) {
+	// OID non-minimal VLQ (leading 0x80) rejected directly by ParseDer
+	let oidLead80First: List[U8] = [0x06u8, 0x02u8, 0x80u8, 0x2Au8]
+	AssertErrKind(t, t.AssertErr(ParseDer(oidLead80First.AsSlice())).kind, .NonCanonical, "OID lead 0x80 first")
+	let oidLead80Later: List[U8] = [0x06u8, 0x03u8, 0x2Au8, 0x80u8, 0x01u8]
+	AssertErrKind(t, t.AssertErr(ParseDer(oidLead80Later.AsSlice())).kind, .NonCanonical, "OID lead 0x80 later")
+
+	// OID subidentifier U64 overflow (10 continuation bytes -> > 64 bits) rejected directly by ParseDer!
+	let oidOverflow: List[U8] = [
+		0x06u8, 0x0Cu8, 0x2Au8, 0x82u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8,
+		0x80u8, 0x80u8, 0x01u8,
+	]
+	AssertErrKind(t, t.AssertErr(ParseDer(oidOverflow.AsSlice())).kind, .InvalidOid, "OID U64 overflow in ParseDer")
+
+	// Deep nesting DoS: default maxDepth is 64.
+	// Build depth 64 (63 nested SEQUENCEs wrapping NULL = depth 64) -> MUST succeed.
+	var depth64 = EncodeNull()
+	var d: I64 = 0
+	for d < 63 {
+		depth64 = EncodeSequence(depth64.AsSlice())
+		d += 1
+	}
+	let doc64 = t.AssertOk(ParseDer(depth64.AsSlice()))
+	t.Equal(doc64.NodeCount(), 64)
+
+	// Depth 65 -> MUST reject with LimitExceeded under default limits!
+	let depth65 = EncodeSequence(depth64.AsSlice())
+	AssertErrKind(t, t.AssertErr(ParseDer(depth65.AsSlice())).kind, .LimitExceeded, "depth 65 DoS rejected")
+
+	// Trailing garbage after valid SEQUENCE and valid X.509 certificate
+	let validSeq = EncodeSequence(EncodeNull().AsSlice())
+	validSeq.Push(0x00u8)
+	AssertErrKind(t, t.AssertErr(ParseDer(validSeq.AsSlice())).kind, .TrailingBytes, "trailing garbage after seq")
+
+	let certWithGarbage = TestMakeSampleCertDer()
+	certWithGarbage.Push(0xFFu8)
+	AssertErrKind(
+		t,
+		t.AssertErr(ParseX509Summary(certWithGarbage.AsSlice())).kind,
+		.TrailingBytes,
+		"trailing garbage after X.509",
+	)
+
+	// Invalid NodeId bounds check (must error cleanly, never panic)
+	AssertErrKind(t, t.AssertErr(doc64.DecodeBool(-1i32)).kind, .InvalidDer, "oob negative node id")
+	AssertErrKind(t, t.AssertErr(doc64.DecodeI64(9999i32)).kind, .InvalidDer, "oob high node id")
+}
+
+@Test
+fun TestX509SecurityCves(t: ^testing.Test) {
+	let spki = TestMakeSpkiDer(OID_EC_PUBLIC_KEY, OID_SM2)
+	let name = t.AssertOk(EncodeNameWithCn("cve.example.com"))
+	let nb = EncodeUtcTime("260101000000Z")
+	let na = EncodeUtcTime("270101000000Z")
+	let valBuilder = DerBuilder.New()
+	valBuilder.WriteRaw(nb.AsSlice())
+	valBuilder.WriteRaw(na.AsSlice())
+	let validity = EncodeSequence(valBuilder.AsSlice())
+	let sigAlgSm2 = t.AssertOk(EncodeAlgorithmIdentifier(OID_SM2_WITH_SM3))
+	let sigAlgEcdsa = t.AssertOk(EncodeAlgorithmIdentifier(OID_ECDSA_WITH_SHA256))
+	let sigRaw: List[U8] = [0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x01u8, 0x02u8, 0x01u8, 0x02u8]
+
+	// CVE 1: Algorithm substitution — TBSCertificate.signature != outer signatureAlgorithm
+	let bAlg = DerBuilder.New()
+	t.AssertOk(bAlg.WriteSequence((cert: DerBuilder) => {
+		t.AssertOk(cert.WriteSequence((tbs: DerBuilder) => {
+			t.AssertOk(tbs.WriteContext(0, (v: DerBuilder) => {
+				v.WriteI64(2)
+				.Ok(.())
+			}))
+			tbs.WriteI64(1)
+			tbs.WriteRaw(sigAlgSm2.AsSlice())
+			tbs.WriteRaw(name.AsSlice())
+			tbs.WriteRaw(validity.AsSlice())
+			tbs.WriteRaw(name.AsSlice())
+			tbs.WriteRaw(spki.AsSlice())
+			.Ok(.())
+		}))
+		cert.WriteRaw(sigAlgEcdsa.AsSlice()) // Mismatched!
+		cert.WriteBitString(sigRaw.AsSlice(), 0u8)
+		.Ok(.())
+	}))
+	AssertErrKind(t, t.AssertErr(ParseX509Summary(bAlg.AsSlice())).kind, .InvalidDer, "alg substitution rejected")
+
+	// CVE 2: Explicit X.509 v1 version [0] INTEGER 0 (non-canonical DER default)
+	let bV1 = DerBuilder.New()
+	t.AssertOk(bV1.WriteSequence((cert: DerBuilder) => {
+		t.AssertOk(cert.WriteSequence((tbs: DerBuilder) => {
+			t.AssertOk(tbs.WriteContext(0, (v: DerBuilder) => {
+				v.WriteI64(0) // DEFAULT v1 must be omitted!
+				.Ok(.())
+			}))
+			tbs.WriteI64(1)
+			tbs.WriteRaw(sigAlgSm2.AsSlice())
+			tbs.WriteRaw(name.AsSlice())
+			tbs.WriteRaw(validity.AsSlice())
+			tbs.WriteRaw(name.AsSlice())
+			tbs.WriteRaw(spki.AsSlice())
+			.Ok(.())
+		}))
+		cert.WriteRaw(sigAlgSm2.AsSlice())
+		cert.WriteBitString(sigRaw.AsSlice(), 0u8)
+		.Ok(.())
+	}))
+	AssertErrKind(t, t.AssertErr(ParseX509Summary(bV1.AsSlice())).kind, .NonCanonical, "explicit v1 rejected")
+
+	// CVE 3: Explicit Extension.critical = FALSE (non-canonical DER default)
+	let badExtBuilder = DerBuilder.New()
+	t.AssertOk(badExtBuilder.WriteSequence((ext: DerBuilder) => {
+		t.AssertOk(ext.WriteOid(OID_BASIC_CONSTRAINTS))
+		ext.WriteBool(false) // DEFAULT FALSE must be omitted in DER!
+		let empty: List[U8] = []
+		let bcEmpty = EncodeSequence(empty.AsSlice())
+		ext.WriteOctetString(bcEmpty.AsSlice())
+		.Ok(.())
+	}))
+	let badExtCert = TestBuildCertWithRawExts(nb, na, badExtBuilder.Build(), OID_SM2_WITH_SM3)
+	AssertErrKind(t, t.AssertErr(ParseX509Summary(badExtCert.AsSlice())).kind, .NonCanonical, "explicit critical=false")
+}
+
+@Test
+fun TestPkcs8Rfc8410VectorAndDerBuilderRoundTrip(t: ^testing.Test) {
+	// Official RFC 8410 §10.3 Ed25519 PKCS#8 PrivateKeyInfo DER test vector
+	let rfc8410Hex = "302e020100300506032b657004220420d4ee72dbf913584ad5b6d8f1f769f8ad3afe7c28cbf1d4fbe097a88f44755842"
+	let rfc8410Der = t.AssertOk(encoding.HexDecode(rfc8410Hex))
+
+	let parsed = t.AssertOk(ParsePkcs8PrivateKeyDer(rfc8410Der.AsSlice()))
+	t.Equal(parsed.version, 0)
+	t.Equal(parsed.algorithmOid, OID_ED25519)
+	t.Equal(parsed.paramOid, "")
+	t.Equal(parsed.hasNullParam, false)
+	t.Equal(parsed.privateKey.Len(), 34)
+
+	// Re-encode with EncodePkcs8PrivateKeyDer and assert byte-exact parity with RFC 8410!
+	let reencoded = t.AssertOk(EncodePkcs8PrivateKeyDer(OID_ED25519, "", parsed.privateKey.AsSlice()))
+	AssertBytesEqual(t, reencoded.AsSlice(), rfc8410Der.AsSlice(), "RFC 8410 Ed25519 PKCS#8 round-trip")
+
+	// Also verify PEM armor round-trip for PKCS#8 PRIVATE KEY
+	let pem = EncodePem("PRIVATE KEY", reencoded.AsSlice())
+	let pemBlk = t.AssertOk(DecodePem(pem, "PRIVATE KEY"))
+	AssertBytesEqual(t, pemBlk.data.AsSlice(), rfc8410Der.AsSlice(), "PKCS#8 PEM round-trip")
+
+	// Verify Zeroize wipes secret key material
+	parsed.Zeroize()
+	var z: I64 = 0
+	for z < parsed.privateKey.Len() {
+		t.Equal(parsed.privateKey[z], 0u8)
+		z += 1
+	}
+
+	// Verify trailing garbage on PKCS#8 is rejected
+	let badPkcs8 = List[U8].WithCapacity(rfc8410Der.Len() + 1)
+	badPkcs8.AppendSlice(rfc8410Der.AsSlice())
+	badPkcs8.Push(0x00u8)
+	AssertErrKind(
+		t,
+		t.AssertErr(ParsePkcs8PrivateKeyDer(badPkcs8.AsSlice())).kind,
+		.TrailingBytes,
+		"PKCS#8 trailing bytes",
+	)
+
+	// Ergonomic DerBuilder round-trip for SM2 EC PKCS#8 + nested SEQUENCE/SET/IMPLICIT context
+	let dummyKey: List[U8] = [0x01u8, 0x02u8, 0x03u8, 0x04u8]
+	let sm2Pkcs8 = t.AssertOk(EncodePkcs8PrivateKeyDer(OID_EC_PUBLIC_KEY, OID_SM2, dummyKey.AsSlice()))
+	let sm2Parsed = t.AssertOk(ParsePkcs8PrivateKeyDer(sm2Pkcs8.AsSlice()))
+	t.Equal(sm2Parsed.algorithmOid, OID_EC_PUBLIC_KEY)
+	t.Equal(sm2Parsed.paramOid, OID_SM2)
+	AssertBytesEqual(t, sm2Parsed.privateKey.AsSlice(), dummyKey.AsSlice(), "SM2 PKCS#8 round-trip")
+	sm2Parsed.Zeroize()
+
+	let b = DerBuilder.New()
+	t.AssertOk(b.WriteSequence((s: DerBuilder) => {
+		s.WriteBool(true)
+		s.WriteI64(-42)
+		s.WriteNull()
+		t.AssertOk(s.WriteOid(OID_ML_KEM_768))
+		s.WriteUtf8String("lin-asn1")
+		s.WriteImplicitContext(2, "example.org".Bytes())
+		.Ok(.())
+	}))
+	let doc = t.AssertOk(ParseDer(b.AsSlice()))
+	let kids = doc.Children(doc.Root())
+	t.Equal(kids.Len(), 6)
+	t.Equal(t.AssertOk(doc.DecodeBool(kids[0])), true)
+	t.Equal(t.AssertOk(doc.DecodeI64(kids[1])), -42)
+	_ = t.AssertOk(doc.DecodeNull(kids[2]))
+	t.Equal(t.AssertOk(doc.DecodeOid(kids[3])), OID_ML_KEM_768)
+	t.Equal(t.AssertOk(doc.DecodeString(kids[4])), "lin-asn1")
+	t.Assert(doc.IsContext(kids[5], 2u64), "implicit context [2]")
+	t.Equal(String.FromBytes(doc.Content(kids[5])), "example.org")
+}

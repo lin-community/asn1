@@ -112,6 +112,7 @@ fun AssertErrKind(t: ^testing.Test, kind: Asn1ErrorKind, expected: Asn1ErrorKind
 
 // WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-061 (C19 token gate with capacity == worker count
 // advances LinRaceSync epoch across GC address reuse without serializing the 4 workers).
+@When(BuildTarget.HAS_THREADS)
 @Test
 fun TestConcurrentParseRace(t: ^testing.Test) {
 	let certDer = TestMakeSampleCertDer()
