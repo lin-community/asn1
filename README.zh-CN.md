@@ -1,8 +1,10 @@
 # asn1
 
+[English](README.md) | 简体中文
+
 纯 Lin、零依赖的严格 ASN.1 DER/PEM 编解码器，采用扁平 Arena TLV（`NodeId = I32`）存储，内置常用 OID 注册表（RSA、ECDSA、Ed25519、**SM2/SM3/SM4**、**ML-KEM**、**ML-DSA**），并提供 Sans-IO 的 X.509 v3 证书摘要解析与 PKCS#10 CSR 构建能力。
 
-- 最低要求：**Lin `>=0.20.2`**（[`github.com/linlang-dev/lin`](https://github.com/linlang-dev/lin)）
+- 最低要求：**Lin `>=0.22.0`**（[`github.com/linlang-dev/lin`](https://github.com/linlang-dev/lin)）
 - 零外部依赖、零 `unsafe`、零 FFI（纯 Lin）
 - 严格遵守 DER 规范性（X.690），并提供分配前硬预算（`Asn1Limits`）
 
@@ -12,7 +14,7 @@
 
 ```toml
 [dependencies]
-"lin-community/asn1" = ">=0.1.0"
+"lin-community/asn1" = "0.1.3"
 ```
 
 ## 快速上手
@@ -127,7 +129,7 @@ lin test --no-cache --race -v .
 - `EncodeOid` / `DecodeOid` 支持可放入 `U64` 的弧值（超出 `U64` 时返回 `.InvalidOid`）。
 - `BMPString` 解码覆盖 UCS-2 码点（1–3 字节 UTF-8），暂不包含 UTF-16 代理对解码。
 - `BuildSelfSignedCertDer` / `BuildCsrDer` 不内置私钥签名实现，由调用方注入 `signFn` 回调。
-- `TestConcurrentParseRace` 使用容量等于协程数的 `Channel[I64].New(4)` 令牌闸门（不串行化并发）以规避 Lin `0.20.2` `--race` 堆地址复用误报（`#ISSUE-061`）。
+- `TestConcurrentParseRace` 使用容量等于协程数的 `Channel[I64].New(4)` 令牌闸门（不串行化并发）以稳定 `--race` 并发压力测试。
 
 ## 许可证
 

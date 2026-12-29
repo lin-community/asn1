@@ -1,8 +1,10 @@
 # asn1
 
+English | [简体中文](README.zh-CN.md)
+
 Pure-Lin, zero-dependency strict ASN.1 DER/PEM codec built around a Flat-Arena TLV representation (`NodeId = I32`), with a built-in OID registry (RSA, ECDSA, Ed25519, **SM2/SM3/SM4**, **ML-KEM**, **ML-DSA**) and Sans-IO X.509 v3 certificate / PKCS#10 CSR support.
 
-- Requires **Lin `>=0.20.2`** ([`github.com/linlang-dev/lin`](https://github.com/linlang-dev/lin))
+- Requires **Lin `>=0.22.0`** ([`github.com/linlang-dev/lin`](https://github.com/linlang-dev/lin))
 - Zero external dependencies, zero `unsafe`, zero FFI (pure Lin)
 - Strict DER canonicality enforcement (RFC/ITU-T X.690) with hard pre-allocation budgets (`Asn1Limits`)
 
@@ -12,7 +14,7 @@ Add `asn1` to `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/asn1" = ">=0.1.0"
+"lin-community/asn1" = "0.1.3"
 ```
 
 ## Quick Start
@@ -127,7 +129,7 @@ lin test --no-cache --race -v .
 - `EncodeOid` / `DecodeOid` support OID arcs fitting within `U64` (arcs overflowing `U64` return `.InvalidOid`).
 - `BMPString` decoding covers UCS-2 code points (1–3 byte UTF-8) without UTF-16 surrogate pair decoding.
 - `BuildSelfSignedCertDer` / `BuildCsrDer` do not perform cryptographic signing internally; callers inject `signFn`.
-- In `TestConcurrentParseRace`, a `Channel[I64].New(4)` token gate (capacity equal to worker count, non-serializing) is used to work around the Lin `0.20.2` `--race` heap-reuse false positive (`#ISSUE-061`).
+- In `TestConcurrentParseRace`, a `Channel[I64].New(4)` token gate (capacity equal to worker count, non-serializing) stabilizes concurrent stress testing under `--race`.
 
 ## License
 
