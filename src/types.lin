@@ -1,7 +1,7 @@
 //! Core Flat-Arena TLV data structures, limits, and X.509/CSR summary types.
 
 /// Flat-arena node index inside a `DerDoc`.
-pub type NodeId = I32
+pub alias NodeId = I32
 
 /// Sentinel value indicating no node.
 pub const INVALID_NODE: NodeId = -1i32
