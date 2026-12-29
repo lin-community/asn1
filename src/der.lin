@@ -108,6 +108,158 @@ fun ValidatePrimitiveDer(
 	.Ok(.())
 }
 
+/// Zero-allocation strict canonical DER validator returning the root tag byte.
+/// Enforces identical DER rules and limits as `ParseDerWithLimits` without copying bytes or allocating nodes.
+pub fun ValidateDerSlice(data: Slice[U8], limits: Asn1Limits) -> U8 ! Asn1Error {
+	if limits.maxBytes < 0 || limits.maxDepth < 0 || limits.maxNodes < 0 {
+		return .Err(Asn1Error.New(.LimitExceeded, "negative ASN.1 limit"))
+	}
+	let totalLen = data.Len()
+	if totalLen == 0 {
+		return .Err(Asn1Error.New(.InvalidDer, "empty DER input"))
+	}
+	if totalLen > limits.maxBytes {
+		return .Err(Asn1Error.New(.LimitExceeded, "DER input exceeds maxBytes"))
+	}
+	if limits.maxDepth > 64 {
+		let doc = try ParseDerWithLimits(data, limits)
+		return .Ok(doc.nodes[doc.root as I64].rawTag)
+	}
+	var stackEnd: Array[I64, 64] = Array.Zero()
+	var stackLen: I64 = 0
+	var nodeCount: I64 = 0
+	var pos: I64 = 0
+	var hasRoot = false
+	var rootTag: U8 = 0u8
+	var firstIter = true
+	for firstIter || stackLen > 0 {
+		firstIter = false
+		if stackLen > 0 {
+			let topEnd = stackEnd[stackLen - 1]
+			if pos == topEnd {
+				stackLen -= 1
+				continue
+			}
+			if pos > topEnd {
+				return .Err(Asn1Error.At(.InvalidDer, "child TLV exceeds parent boundary", pos))
+			}
+		} else if hasRoot {
+			break
+		}
+		let curDepth = stackLen + 1
+		if curDepth > limits.maxDepth {
+			return .Err(Asn1Error.At(.LimitExceeded, "DER nesting exceeds maxDepth", pos))
+		}
+		if nodeCount >= limits.maxNodes {
+			return .Err(Asn1Error.At(.LimitExceeded, "DER node count exceeds maxNodes", pos))
+		}
+		let headerStart = pos
+		let boundEnd = if stackLen == 0 {
+			totalLen
+		} else {
+			stackEnd[stackLen - 1]
+		}
+		if pos >= boundEnd {
+			return .Err(Asn1Error.At(.InvalidDer, "unexpected end of DER input reading tag", pos))
+		}
+		let firstTag = data[pos]
+		pos += 1
+		let tagClass = firstTag & 0xC0u8
+		let constructed = (firstTag & TAG_CONSTRUCTED) != 0u8
+		var tagNum: U64 = (firstTag & 0x1Fu8) as U64
+		if tagNum == 31u64 {
+			if pos >= boundEnd {
+				return .Err(Asn1Error.At(.InvalidDer, "truncated high-tag-number identifier", headerStart))
+			}
+			if data[pos] == 0x80u8 {
+				return .Err(Asn1Error.At(.NonCanonical, "redundant leading 0x80 in high-tag-number", pos))
+			}
+			tagNum = 0u64
+			let maxU64: U64 = 0xFFFFFFFFFFFFFFFFu64
+			var tagDone = false
+			for !tagDone {
+				if pos >= boundEnd {
+					return .Err(Asn1Error.At(.InvalidDer, "unterminated high-tag-number identifier", headerStart))
+				}
+				let tb = data[pos]
+				pos += 1
+				let chunk = (tb & 0x7Fu8) as U64
+				if tagNum > ((maxU64 - chunk) >> 7) {
+					return .Err(Asn1Error.At(.InvalidDer, "high-tag-number overflows U64", headerStart))
+				}
+				tagNum = (tagNum << 7) | chunk
+				if (tb & 0x80u8) == 0u8 {
+					tagDone = true
+				}
+			}
+			if tagNum < 31u64 {
+				return .Err(Asn1Error.At(.NonCanonical, "non-minimal high-tag-number encoding", headerStart))
+			}
+		}
+		if pos >= boundEnd {
+			return .Err(Asn1Error.At(.InvalidDer, "unexpected end of DER input reading length", headerStart))
+		}
+		let lenByte = data[pos]
+		pos += 1
+		var contentLen: I64 = 0
+		if (lenByte & 0x80u8) == 0u8 {
+			contentLen = lenByte as I64
+		} else {
+			if lenByte == 0x80u8 {
+				return .Err(Asn1Error.At(.NonCanonical, "indefinite length encoding forbidden in DER", pos - 1))
+			}
+			if lenByte == 0xFFu8 {
+				return .Err(Asn1Error.At(.InvalidDer, "reserved length byte 0xFF", pos - 1))
+			}
+			let numOctets = (lenByte & 0x7Fu8) as I64
+			if numOctets > 8 {
+				return .Err(Asn1Error.At(.LimitExceeded, "DER length field exceeds 64 bits", pos - 1))
+			}
+			if numOctets > boundEnd - pos {
+				return .Err(Asn1Error.At(.InvalidDer, "truncated DER long-form length", pos))
+			}
+			if data[pos] == 0u8 {
+				return .Err(Asn1Error.At(.NonCanonical, "redundant leading zero in DER length", pos))
+			}
+			var decoded: U64 = 0u64
+			var li: I64 = 0
+			for li < numOctets {
+				decoded = (decoded << 8) | (data[pos + li] as U64)
+				li += 1
+			}
+			pos += numOctets
+			if decoded < 128u64 {
+				return .Err(Asn1Error.At(.NonCanonical, "non-minimal long-form length (< 128)", headerStart))
+			}
+			if decoded > (boundEnd - pos) as U64 {
+				return .Err(Asn1Error.At(.InvalidDer, "declared DER length exceeds remaining input", headerStart))
+			}
+			contentLen = decoded as I64
+		}
+		let contentStart = pos
+		if contentLen > boundEnd - contentStart {
+			return .Err(Asn1Error.At(.InvalidDer, "declared DER length exceeds remaining input", headerStart))
+		}
+		let contentEnd = contentStart + contentLen
+		try ValidatePrimitiveDer(data, tagClass, constructed, tagNum, contentStart, contentEnd)
+		if !constructed {
+			pos = contentEnd
+		} else {
+			stackEnd[stackLen] = contentEnd
+			stackLen += 1
+		}
+		if !hasRoot {
+			hasRoot = true
+			rootTag = firstTag
+		}
+		nodeCount += 1
+	}
+	if pos != totalLen {
+		return .Err(Asn1Error.At(.TrailingBytes, "trailing bytes after root DER element", pos))
+	}
+	.Ok(rootTag)
+}
+
 /// Strictly parses a DER-encoded byte slice into a flat-arena `DerDoc` using `limits`.
 /// Rejects indefinite length, non-minimal length/tag/integers, non-canonical booleans,
 /// constructed primitive strings, non-zero BIT STRING padding bits, and trailing bytes.
@@ -125,25 +277,419 @@ pub fun ParseDerWithLimits(data: Slice[U8], limits: Asn1Limits) -> DerDoc ! Asn1
 	let owned = List[U8].WithCapacity(totalLen)
 	AppendSlice(owned, data)
 	let raw = owned.AsSlice()
-	let initCap = if totalLen / 4 + 1 < 16 {
+	let initCap = if totalLen / 8 + 4 < 16 {
 		16
-	} else if totalLen / 4 + 1 > 256 {
-		256
+	} else if totalLen / 8 + 4 > 128 {
+		128
 	} else {
-		totalLen / 4 + 1
+		totalLen / 8 + 4
 	}
 	let nodes = List[DerNode].WithCapacity(initCap)
-	let stack = List[ParseFrame].WithCapacity(16)
+	var stackArr: Array[ParseFrame, 64] = [
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+		ParseFrame{
+			parentId: INVALID_NODE
+			lastChild: INVALID_NODE
+			endOffset: 0
+			depth: 0i32
+		},
+	]
+	let stackOverflow = List[ParseFrame].WithCapacity(0)
+	var stackLen: I64 = 0
 	var pos: I64 = 0
 	var rootId: NodeId = INVALID_NODE
 	var firstIter = true
-	for firstIter || stack.Len() > 0 {
+	for firstIter || stackLen > 0 {
 		firstIter = false
-		if stack.Len() > 0 {
-			let topIdx = stack.Len() - 1
-			let topEnd = stack[topIdx].endOffset
+		if stackLen > 0 {
+			let topIdx = stackLen - 1
+			let topEnd = if topIdx < 64 {
+				stackArr[topIdx].endOffset
+			} else {
+				stackOverflow[topIdx - 64].endOffset
+			}
 			if pos == topEnd {
-				_ = stack.Pop()
+				if topIdx >= 64 {
+					_ = stackOverflow.Pop()
+				}
+				stackLen -= 1
 				continue
 			}
 			if pos > topEnd {
@@ -152,11 +698,7 @@ pub fun ParseDerWithLimits(data: Slice[U8], limits: Asn1Limits) -> DerDoc ! Asn1
 		} else if rootId != INVALID_NODE {
 			break
 		}
-		let curDepth: I32 = if stack.Len() == 0 {
-			1i32
-		} else {
-			stack[stack.Len() - 1].depth + 1i32
-		}
+		let curDepth: I32 = (stackLen + 1) as I32
 		if curDepth as I64 > limits.maxDepth {
 			return .Err(Asn1Error.At(.LimitExceeded, "DER nesting exceeds maxDepth", pos))
 		}
@@ -164,10 +706,12 @@ pub fun ParseDerWithLimits(data: Slice[U8], limits: Asn1Limits) -> DerDoc ! Asn1
 			return .Err(Asn1Error.At(.LimitExceeded, "DER node count exceeds maxNodes", pos))
 		}
 		let headerStart = pos
-		let boundEnd = if stack.Len() == 0 {
+		let boundEnd = if stackLen == 0 {
 			totalLen
+		} else if stackLen <= 64 {
+			stackArr[stackLen - 1].endOffset
 		} else {
-			stack[stack.Len() - 1].endOffset
+			stackOverflow[stackLen - 65].endOffset
 		}
 		if pos >= boundEnd {
 			return .Err(Asn1Error.At(.InvalidDer, "unexpected end of DER input reading tag", pos))
@@ -285,11 +829,15 @@ pub fun ParseDerWithLimits(data: Slice[U8], limits: Asn1Limits) -> DerDoc ! Asn1
 			childCount: 0i32
 			depth: curDepth
 		})
-		if stack.Len() == 0 {
+		if stackLen == 0 {
 			rootId = nodeId
 		} else {
-			let pIdx = stack.Len() - 1
-			let frame = stack[pIdx]
+			let pIdx = stackLen - 1
+			let frame = if pIdx < 64 {
+				stackArr[pIdx]
+			} else {
+				stackOverflow[pIdx - 64]
+			}
 			let pNodeIdx = frame.parentId as I64
 			if frame.lastChild == INVALID_NODE {
 				var pNode = nodes[pNodeIdx]
@@ -305,20 +853,31 @@ pub fun ParseDerWithLimits(data: Slice[U8], limits: Asn1Limits) -> DerDoc ! Asn1
 				pNode.childCount = pNode.childCount + 1i32
 				nodes.Set(pNodeIdx, pNode)
 			}
-			stack.Set(pIdx, ParseFrame{
+			let updated = ParseFrame{
 				parentId: frame.parentId
 				lastChild: nodeId
 				endOffset: frame.endOffset
 				depth: frame.depth
-			})
+			}
+			if pIdx < 64 {
+				stackArr[pIdx] = updated
+			} else {
+				stackOverflow.Set(pIdx - 64, updated)
+			}
 		}
 		if constructed {
-			stack.Push(ParseFrame{
+			let nf = ParseFrame{
 				parentId: nodeId
 				lastChild: INVALID_NODE
 				endOffset: contentEnd
 				depth: curDepth
-			})
+			}
+			if stackLen < 64 {
+				stackArr[stackLen] = nf
+			} else {
+				stackOverflow.Push(nf)
+			}
+			stackLen += 1
 		}
 	}
 	if pos != totalLen {
@@ -376,6 +935,48 @@ def DerDoc {
 		let out = List[U8].WithCapacity(s.Len())
 		AppendSlice(out, s)
 		out
+	}
+
+	/// Returns the first direct child node id of `id`, or `INVALID_NODE`.
+	@NoGC
+	pub fun FirstChild(self, id: NodeId) -> NodeId {
+		self.nodes[id as I64].firstChild
+	}
+
+	/// Returns the next sibling node id of `id`, or `INVALID_NODE`.
+	@NoGC
+	pub fun NextSibling(self, id: NodeId) -> NodeId {
+		self.nodes[id as I64].nextSibling
+	}
+
+	/// Returns the number of direct children of `id`.
+	@NoGC
+	pub fun ChildCount(self, id: NodeId) -> I64 {
+		self.nodes[id as I64].childCount as I64
+	}
+
+	/// Zero-copy universal `INTEGER` content slice (minimal two's-complement bytes).
+	pub fun IntegerSlice(self, id: NodeId) -> Slice[U8] ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 2u64 {
+			return .Err(Asn1Error.At(.InvalidDer, "expected INTEGER", n.headerStart))
+		}
+		.Ok(self.bytes.AsSlice()[n.contentStart..n.contentEnd])
+	}
+
+	/// Zero-copy universal `OCTET STRING` content slice.
+	pub fun OctetStringSlice(self, id: NodeId) -> Slice[U8] ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 4u64 {
+			return .Err(Asn1Error.At(.InvalidDer, "expected OCTET STRING", n.headerStart))
+		}
+		.Ok(self.bytes.AsSlice()[n.contentStart..n.contentEnd])
 	}
 
 	/// Returns the direct child node identifiers of node `id`.

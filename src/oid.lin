@@ -186,30 +186,36 @@ fun AppendBase128U64(dst: List[U8], value: U64) {
 		dst.Push(value as U8)
 		return
 	}
-	let tmp = List[U8].WithCapacity(10)
+	var tmp: Array[U8, 10] = Array.Zero()
+	var n: I64 = 0
 	var v = value
-	tmp.Push((v & 0x7Fu64) as U8)
+	tmp[0] = (v & 0x7Fu64) as U8
+	n = 1
 	v = v >> 7
 	for v > 0u64 {
-		tmp.Push(((v & 0x7Fu64) | 0x80u64) as U8)
+		tmp[n] = ((v & 0x7Fu64) | 0x80u64) as U8
+		n += 1
 		v = v >> 7
 	}
-	var i = tmp.Len() - 1
+	var i = n - 1
 	for i >= 0 {
 		dst.Push(tmp[i])
 		i -= 1
 	}
 }
 
-/// Strictly validates and encodes a dotted OID string into DER content bytes (without tag/length).
-pub fun EncodeOid(oid: String) -> List[U8] ! Asn1Error {
+/// Strictly validates and encodes a dotted OID string directly into `dst` (without tag/length).
+/// On error, `dst` is rolled back to its original length.
+pub fun EncodeOidInto(oid: String, dst: List[U8]) -> Unit ! Asn1Error {
 	let raw = oid.Bytes()
 	let n = raw.Len()
 	if n == 0 {
 		return .Err(Asn1Error.New(.InvalidOid, "empty OID string"))
 	}
+	let startLen = dst.Len()
 	let maxU64: U64 = 0xFFFFFFFFFFFFFFFFu64
-	let arcs = List[U64].WithCapacity(8)
+	var arcCount: I64 = 0
+	var arc0: U64 = 0u64
 	var i: I64 = 0
 	for i < n {
 		let start = i
@@ -217,61 +223,83 @@ pub fun EncodeOid(oid: String) -> List[U8] ! Asn1Error {
 		for i < n && raw[i] != b'.' {
 			let ch = raw[i]
 			if ch < b'0' || ch > b'9' {
+				for dst.Len() > startLen {
+					_ = dst.Pop()
+				}
 				return .Err(Asn1Error.At(.InvalidOid, "invalid character in OID", i))
 			}
 			let digit = (ch - b'0') as U64
 			if i == start + 1 && raw[start] == b'0' {
+				for dst.Len() > startLen {
+					_ = dst.Pop()
+				}
 				return .Err(Asn1Error.At(.InvalidOid, "leading zero in OID arc", start))
 			}
 			if val > (maxU64 - digit) / 10u64 {
+				for dst.Len() > startLen {
+					_ = dst.Pop()
+				}
 				return .Err(Asn1Error.At(.InvalidOid, "OID arc overflows U64", start))
 			}
 			val = val * 10u64 + digit
 			i += 1
 		}
 		if i == start {
+			for dst.Len() > startLen {
+				_ = dst.Pop()
+			}
 			return .Err(Asn1Error.At(.InvalidOid, "empty OID arc", i))
 		}
-		arcs.Push(val)
+		if arcCount == 0 {
+			if val > 2u64 {
+				return .Err(Asn1Error.New(.InvalidOid, "first OID arc must be 0, 1, or 2"))
+			}
+			arc0 = val
+		} else if arcCount == 1 {
+			if arc0 < 2u64 && val > 39u64 {
+				return .Err(Asn1Error.New(.InvalidOid, "second OID arc must be 0..39 when first arc is 0 or 1"))
+			}
+			let base = arc0 * 40u64
+			if val > maxU64 - base {
+				return .Err(Asn1Error.New(.InvalidOid, "combined first two OID arcs overflow U64"))
+			}
+			AppendBase128U64(dst, base + val)
+		} else {
+			AppendBase128U64(dst, val)
+		}
+		arcCount += 1
 		if i < n {
 			// Consume '.' and ensure it is not trailing.
 			i += 1
 			if i == n {
+				for dst.Len() > startLen {
+					_ = dst.Pop()
+				}
 				return .Err(Asn1Error.At(.InvalidOid, "trailing dot in OID", i - 1))
 			}
 		}
 	}
-	if arcs.Len() < 2 {
+	if arcCount < 2 {
+		for dst.Len() > startLen {
+			_ = dst.Pop()
+		}
 		return .Err(Asn1Error.New(.InvalidOid, "OID requires at least 2 arcs"))
 	}
-	let arc0 = arcs[0]
-	let arc1 = arcs[1]
-	if arc0 > 2u64 {
-		return .Err(Asn1Error.New(.InvalidOid, "first OID arc must be 0, 1, or 2"))
-	}
-	if arc0 < 2u64 && arc1 > 39u64 {
-		return .Err(Asn1Error.New(.InvalidOid, "second OID arc must be 0..39 when first arc is 0 or 1"))
-	}
-	let base = arc0 * 40u64
-	if arc1 > maxU64 - base {
-		return .Err(Asn1Error.New(.InvalidOid, "combined first two OID arcs overflow U64"))
-	}
-	let out = List[U8].WithCapacity(arcs.Len() * 2)
-	AppendBase128U64(out, base + arc1)
-	var k: I64 = 2
-	for k < arcs.Len() {
-		AppendBase128U64(out, arcs[k])
-		k += 1
-	}
+	.Ok(.())
+}
+
+/// Strictly validates and encodes a dotted OID string into DER content bytes (without tag/length).
+pub fun EncodeOid(oid: String) -> List[U8] ! Asn1Error {
+	let out = List[U8].WithCapacity(oid.Len() / 2 + 2)
+	try EncodeOidInto(oid, out)
 	.Ok(out)
 }
 
 /// Encodes a dotted OID string as a full DER `OBJECT IDENTIFIER` TLV (`0x06 len content`).
 pub fun EncodeOidTlv(oid: String) -> List[U8] ! Asn1Error {
-	match EncodeOid(oid) {
-		.Ok(content) => .Ok(EncodeTlv(TAG_OID, content.AsSlice()))
-		.Err(e) => .Err(e)
-	}
+	let out = List[U8].WithCapacity(oid.Len() / 2 + 4)
+	try AppendOidTlvInto(out, oid)
+	.Ok(out)
 }
 
 /// Validates DER `OBJECT IDENTIFIER` content bytes without allocating a string.
@@ -311,28 +339,190 @@ pub fun ValidateOidContent(content: Slice[U8], baseOffset: I64) -> Unit ! Asn1Er
 	.Ok(.())
 }
 
-/// Strictly decodes DER `OBJECT IDENTIFIER` content bytes (without tag/length) into dotted notation.
-pub fun DecodeOid(content: Slice[U8]) -> String ! Asn1Error {
-	match ValidateOidContent(content, 0) {
-		.Ok(_) => {}
-		.Err(e) => {
-			return .Err(e)
-		}
+@NoGC
+fun OidBytesEq(a: Slice[U8], b: Slice[U8]) -> Bool {
+	let n = a.Len()
+	if n != b.Len() {
+		return false
 	}
+	var i: I64 = 0
+	for i < n {
+		if a[i] != b[i] {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+/// Zero-allocation fast lookup returning static `const OID_*` strings for well-known X.509/RSA/EC/SM2/PQC DER OIDs.
+fun MatchWellKnownOidBytes(content: Slice[U8]) -> ?String {
 	let n = content.Len()
+	if n == 3 {
+		if content[0] == 0x55u8 {
+			if content[1] == 0x04u8 {
+				let c2 = content[2]
+				if c2 == 0x03u8 {
+					return .Some(OID_COMMON_NAME)
+				}
+				if c2 == 0x06u8 {
+					return .Some(OID_COUNTRY)
+				}
+				if c2 == 0x07u8 {
+					return .Some(OID_LOCALITY)
+				}
+				if c2 == 0x08u8 {
+					return .Some(OID_STATE_OR_PROVINCE)
+				}
+				if c2 == 0x0Au8 {
+					return .Some(OID_ORGANIZATION)
+				}
+				if c2 == 0x0Bu8 {
+					return .Some(OID_ORG_UNIT)
+				}
+			} else if content[1] == 0x1Du8 {
+				let c2 = content[2]
+				if c2 == 0x0Fu8 {
+					return .Some(OID_KEY_USAGE)
+				}
+				if c2 == 0x11u8 {
+					return .Some(OID_SUBJECT_ALT_NAME)
+				}
+				if c2 == 0x13u8 {
+					return .Some(OID_BASIC_CONSTRAINTS)
+				}
+				if c2 == 0x25u8 {
+					return .Some(OID_EXT_KEY_USAGE)
+				}
+			}
+		}
+		if OidBytesEq(content, [0x2Bu8, 0x65u8, 0x70u8]) {
+			return .Some(OID_ED25519)
+		}
+		if OidBytesEq(content, [0x2Bu8, 0x65u8, 0x6Eu8]) {
+			return .Some(OID_X25519)
+		}
+		return .None
+	}
+	if n == 7 {
+		if OidBytesEq(content, [0x2Au8, 0x86u8, 0x48u8, 0xCEu8, 0x3Du8, 0x02u8, 0x01u8]) {
+			return .Some(OID_EC_PUBLIC_KEY)
+		}
+		return .None
+	}
+	if n == 8 {
+		if OidBytesEq(content, [0x2Au8, 0x86u8, 0x48u8, 0xCEu8, 0x3Du8, 0x03u8, 0x01u8, 0x07u8]) {
+			return .Some(OID_SECP256R1)
+		}
+		if OidBytesEq(content, [0x2Au8, 0x86u8, 0x48u8, 0xCEu8, 0x3Du8, 0x04u8, 0x03u8, 0x02u8]) {
+			return .Some(OID_ECDSA_WITH_SHA256)
+		}
+		if OidBytesEq(content, [0x2Au8, 0x86u8, 0x48u8, 0xCEu8, 0x3Du8, 0x04u8, 0x03u8, 0x03u8]) {
+			return .Some(OID_ECDSA_WITH_SHA384)
+		}
+		if OidBytesEq(content, [0x2Au8, 0x86u8, 0x48u8, 0xCEu8, 0x3Du8, 0x04u8, 0x03u8, 0x04u8]) {
+			return .Some(OID_ECDSA_WITH_SHA512)
+		}
+		if OidBytesEq(content, [0x2Au8, 0x81u8, 0x1Cu8, 0xCFu8, 0x55u8, 0x01u8, 0x82u8, 0x2Du8]) {
+			return .Some(OID_SM2)
+		}
+		if OidBytesEq(content, [0x2Au8, 0x81u8, 0x1Cu8, 0xCFu8, 0x55u8, 0x01u8, 0x83u8, 0x75u8]) {
+			return .Some(OID_SM2_WITH_SM3)
+		}
+		if OidBytesEq(content, [0x2Au8, 0x81u8, 0x1Cu8, 0xCFu8, 0x55u8, 0x01u8, 0x83u8, 0x11u8]) {
+			return .Some(OID_SM3)
+		}
+		return .None
+	}
+	if n == 9 {
+		if content[0] == 0x2Au8 && content[1] == 0x86u8 && content[2] == 0x48u8 &&
+				content[3] == 0x86u8 && content[4] == 0xF7u8 && content[5] == 0x0Du8 &&
+				content[6] == 0x01u8 {
+			if content[7] == 0x01u8 {
+				let c8 = content[8]
+				if c8 == 0x01u8 {
+					return .Some(OID_RSA_ENCRYPTION)
+				}
+				if c8 == 0x0Bu8 {
+					return .Some(OID_SHA256_WITH_RSA)
+				}
+				if c8 == 0x0Cu8 {
+					return .Some(OID_SHA384_WITH_RSA)
+				}
+				if c8 == 0x0Du8 {
+					return .Some(OID_SHA512_WITH_RSA)
+				}
+			} else if content[7] == 0x09u8 && content[8] == 0x0Eu8 {
+				return .Some(OID_EXTENSION_REQUEST)
+			}
+		}
+		if content[0] == 0x60u8 && content[1] == 0x86u8 && content[2] == 0x48u8 &&
+				content[3] == 0x01u8 && content[4] == 0x65u8 && content[5] == 0x03u8 &&
+				content[6] == 0x04u8 {
+			if content[7] == 0x04u8 {
+				let c8 = content[8]
+				if c8 == 0x01u8 {
+					return .Some(OID_ML_KEM_512)
+				}
+				if c8 == 0x02u8 {
+					return .Some(OID_ML_KEM_768)
+				}
+				if c8 == 0x03u8 {
+					return .Some(OID_ML_KEM_1024)
+				}
+			} else if content[7] == 0x03u8 {
+				let c8 = content[8]
+				if c8 == 0x11u8 {
+					return .Some(OID_ML_DSA_44)
+				}
+				if c8 == 0x12u8 {
+					return .Some(OID_ML_DSA_65)
+				}
+				if c8 == 0x13u8 {
+					return .Some(OID_ML_DSA_87)
+				}
+			} else if content[7] == 0x02u8 {
+				let c8 = content[8]
+				if c8 == 0x01u8 {
+					return .Some(OID_SHA256)
+				}
+				if c8 == 0x02u8 {
+					return .Some(OID_SHA384)
+				}
+				if c8 == 0x03u8 {
+					return .Some(OID_SHA512)
+				}
+			}
+		}
+		return .None
+	}
+	.None
+}
+
+/// Strictly decodes DER `OBJECT IDENTIFIER` content bytes directly into `sb` (zero intermediate strings).
+pub fun DecodeOidInto(content: Slice[U8], sb: StringBuilder) -> Unit ! Asn1Error {
+	let n = content.Len()
+	if n == 0 {
+		return .Err(Asn1Error.At(.InvalidOid, "empty OID content", 0))
+	}
 	let maxU64: U64 = 0xFFFFFFFFFFFFFFFFu64
-	let sb = StringBuilder.WithCapacity(n * 3 + 4)
 	var i: I64 = 0
 	var first = true
 	for i < n {
-		let start = i
+		let subStart = i
+		if content[i] == 0x80u8 {
+			return .Err(Asn1Error.At(.NonCanonical, "non-minimal OID subidentifier leading 0x80", i))
+		}
 		var val: U64 = 0u64
 		var done = false
 		for !done {
+			if i >= n {
+				return .Err(Asn1Error.At(.InvalidOid, "truncated OID subidentifier", n))
+			}
 			let b = content[i]
 			let chunk = (b & 0x7Fu8) as U64
 			if val > ((maxU64 - chunk) >> 7) {
-				return .Err(Asn1Error.At(.InvalidOid, "OID subidentifier overflows U64", start))
+				return .Err(Asn1Error.At(.InvalidOid, "OID subidentifier overflows U64", subStart))
 			}
 			val = (val << 7) | chunk
 			i += 1
@@ -353,14 +543,24 @@ pub fun DecodeOid(content: Slice[U8]) -> String ! Asn1Error {
 				arc0 = 2u64
 				arc1 = val - 80u64
 			}
-			sb.Append(arc0.ToString())
-			sb.Append(".")
-			sb.Append(arc1.ToString())
+			sb.AppendU64(arc0)
+			sb.AppendByte(b'.')
+			sb.AppendU64(arc1)
 			first = false
 		} else {
-			sb.Append(".")
-			sb.Append(val.ToString())
+			sb.AppendByte(b'.')
+			sb.AppendU64(val)
 		}
 	}
+	.Ok(.())
+}
+
+/// Strictly decodes DER `OBJECT IDENTIFIER` content bytes (without tag/length) into dotted notation.
+pub fun DecodeOid(content: Slice[U8]) -> String ! Asn1Error {
+	if let .Some(known) = MatchWellKnownOidBytes(content) {
+		return .Ok(known)
+	}
+	let sb = StringBuilder.WithCapacity(content.Len() * 3 + 4)
+	try DecodeOidInto(content, sb)
 	.Ok(sb.Build())
 }

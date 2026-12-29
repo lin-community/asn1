@@ -6,24 +6,174 @@ fun AppendSlice(dst: List[U8], src: Slice[U8]) {
 	dst.AppendSlice(src)
 }
 
-/// Appends the canonical DER length encoding of `length` to `dst`.
+/// Appends the canonical DER length encoding of `length` to `dst` (zero heap allocs).
 pub fun AppendDerLength(dst: List[U8], length: I64) {
 	if length < 128 {
 		dst.Push(length as U8)
 		return
 	}
-	let tmp = List[U8].WithCapacity(8)
+	if length < 256 {
+		dst.Push(0x81u8)
+		dst.Push(length as U8)
+		return
+	}
+	if length < 65536 {
+		dst.Push(0x82u8)
+		dst.Push(((length >> 8) & 0xFF) as U8)
+		dst.Push((length & 0xFF) as U8)
+		return
+	}
+	var tmp: Array[U8, 8] = Array.Zero()
+	var n: I64 = 0
 	var v = length as U64
 	for v > 0u64 {
-		tmp.Push((v & 0xFFu64) as U8)
+		tmp[n] = (v & 0xFFu64) as U8
+		n += 1
 		v = v >> 8
 	}
-	dst.Push((0x80 | tmp.Len()) as U8)
-	var i = tmp.Len() - 1
+	dst.Push((0x80 | n) as U8)
+	var i = n - 1
 	for i >= 0 {
 		dst.Push(tmp[i])
 		i -= 1
 	}
+}
+
+/// Reserves a 2-byte placeholder `(tag, 0)` in `dst` and returns the start offset for `EndTlvInPlace`.
+fun BeginTlvInPlace(dst: List[U8], tag: U8) -> I64 {
+	let start = dst.Len()
+	dst.Push(tag)
+	dst.Push(0u8)
+	start
+}
+
+/// Patches the canonical DER length for a TLV begun at `start` via `BeginTlvInPlace` (zero heap allocs).
+fun EndTlvInPlace(dst: List[U8], start: I64) {
+	let contentStart = start + 2
+	let contentLen = dst.Len() - contentStart
+	if contentLen < 128 {
+		dst.Set(start + 1, contentLen as U8)
+		return
+	}
+	var tmp: Array[U8, 8] = Array.Zero()
+	var numOctets: I64 = 0
+	var v = contentLen as U64
+	for v > 0u64 {
+		tmp[numOctets] = (v & 0xFFu64) as U8
+		numOctets += 1
+		v = v >> 8
+	}
+	// Need `numOctets` extra bytes (length header becomes 1 + numOctets bytes instead of 1).
+	let oldEnd = dst.Len()
+	var pad: I64 = 0
+	for pad < numOctets {
+		dst.Push(0u8)
+		pad += 1
+	}
+	var i = oldEnd - 1
+	for i >= contentStart {
+		dst.Set(i + numOctets, dst[i])
+		i -= 1
+	}
+	dst.Set(start + 1, (0x80 | numOctets) as U8)
+	var j: I64 = 0
+	for j < numOctets {
+		dst.Set(start + 2 + j, tmp[numOctets - 1 - j])
+		j += 1
+	}
+}
+
+/// Appends a single-octet tag and content slice directly into `dst` (zero heap allocs).
+pub fun AppendTlvInto(dst: List[U8], tag: U8, content: Slice[U8]) {
+	dst.Push(tag)
+	AppendDerLength(dst, content.Len())
+	dst.AppendSlice(content)
+}
+
+/// Appends a DER `OBJECT IDENTIFIER` TLV directly into `dst` (zero heap allocs).
+fun AppendOidTlvInto(dst: List[U8], oid: String) -> Unit ! Asn1Error {
+	let start = BeginTlvInPlace(dst, TAG_OID)
+	match EncodeOidInto(oid, dst) {
+		.Ok(_) => {
+			EndTlvInPlace(dst, start)
+			.Ok(.())
+		}
+		.Err(e) => {
+			for dst.Len() > start {
+				_ = dst.Pop()
+			}
+			.Err(e)
+		}
+	}
+}
+
+/// Appends a canonical minimal DER `INTEGER` from `I64` directly into `dst` (zero heap allocs).
+fun AppendI64Into(dst: List[U8], value: I64) {
+	if value >= -128 && value <= 127 {
+		dst.Push(TAG_INTEGER)
+		dst.Push(1u8)
+		dst.Push((value & 0xFF) as U8)
+		return
+	}
+	var buf: Array[U8, 8] = Array.Zero()
+	let u = value as U64
+	var idx: I64 = 0
+	var shift: I64 = 56
+	for shift >= 0 {
+		buf[idx] = ((u >> (shift as U64)) & 0xFFu64) as U8
+		idx += 1
+		shift -= 8
+	}
+	var start: I64 = 0
+	for start + 1 < 8 {
+		let b0 = buf[start]
+		let b1 = buf[start + 1]
+		if (b0 == 0x00u8 && (b1 & 0x80u8) == 0u8) || (b0 == 0xFFu8 && (b1 & 0x80u8) != 0u8) {
+			start += 1
+		} else {
+			break
+		}
+	}
+	AppendTlvInto(dst, TAG_INTEGER, buf.AsSlice()[start..8])
+}
+
+/// Appends a canonical positive DER `INTEGER` from unsigned big-endian bytes directly into `dst` (zero heap allocs).
+fun AppendUnsignedIntInto(dst: List[U8], raw: Slice[U8]) {
+	let n = raw.Len()
+	var start: I64 = 0
+	for start < n && raw[start] == 0u8 {
+		start += 1
+	}
+	if start == n {
+		dst.Push(TAG_INTEGER)
+		dst.Push(1u8)
+		dst.Push(0u8)
+		return
+	}
+	let needPad = (raw[start] & 0x80u8) != 0u8
+	let len = n - start + (if needPad { 1 } else { 0 })
+	dst.Push(TAG_INTEGER)
+	AppendDerLength(dst, len)
+	if needPad {
+		dst.Push(0u8)
+	}
+	dst.AppendSlice(raw[start..n])
+}
+
+/// Appends a canonical DER `BIT STRING` directly into `dst` (zero heap allocs).
+fun AppendBitStringInto(dst: List[U8], data: Slice[U8], unusedBits: U8) {
+	let n = data.Len()
+	dst.Push(TAG_BIT_STRING)
+	AppendDerLength(dst, n + 1)
+	if n == 0 {
+		dst.Push(0u8)
+		return
+	}
+	let u = if unusedBits > 7u8 { 7u8 } else { unusedBits }
+	dst.Push(u)
+	dst.AppendSlice(data[0..n - 1])
+	let mask = 0xFFu8 << u
+	dst.Push(data[n - 1] & mask)
 }
 
 /// Encodes a single-octet tag and content slice as a canonical DER TLV.
@@ -135,14 +285,9 @@ pub fun EncodeUnsignedIntegerBytes(raw: Slice[U8]) -> List[U8] {
 
 /// Encodes an `I64` as a canonical minimal DER `INTEGER`.
 pub fun EncodeI64(value: I64) -> List[U8] {
-	let buf = List[U8].WithCapacity(8)
-	let u = value as U64
-	var shift: I64 = 56
-	for shift >= 0 {
-		buf.Push(((u >> (shift as U64)) & 0xFFu64) as U8)
-		shift -= 8
-	}
-	EncodeSignedIntegerBytes(buf.AsSlice())
+	let out = List[U8].WithCapacity(10)
+	AppendI64Into(out, value)
+	out
 }
 
 /// Encodes a DER `BIT STRING` with `unusedBits` in `0..=7`. Unused trailing bits are masked to zero.
@@ -217,17 +362,19 @@ def DerBuilder {
 
 	/// Appends a canonical DER `BOOLEAN`.
 	pub fun WriteBool(self, v: Bool) {
-		self.buf.AppendSlice(EncodeBool(v).AsSlice())
+		self.buf.Push(TAG_BOOLEAN)
+		self.buf.Push(1u8)
+		self.buf.Push(if v { 0xFFu8 } else { 0x00u8 })
 	}
 
 	/// Appends a canonical DER `INTEGER` from an `I64`.
 	pub fun WriteI64(self, value: I64) {
-		self.buf.AppendSlice(EncodeI64(value).AsSlice())
+		AppendI64Into(self.buf, value)
 	}
 
 	/// Appends a canonical positive DER `INTEGER` from big-endian unsigned bytes.
 	pub fun WriteUnsignedInt(self, raw: Slice[U8]) {
-		self.buf.AppendSlice(EncodeUnsignedIntegerBytes(raw).AsSlice())
+		AppendUnsignedIntInto(self.buf, raw)
 	}
 
 	/// Appends a canonical DER `NULL`.
@@ -238,23 +385,17 @@ def DerBuilder {
 
 	/// Appends a canonical DER `OBJECT IDENTIFIER`.
 	pub fun WriteOid(self, oid: String) -> Unit ! Asn1Error {
-		match EncodeOidTlv(oid) {
-			.Ok(tlv) => {
-				self.buf.AppendSlice(tlv.AsSlice())
-				.Ok(.())
-			}
-			.Err(e) => .Err(e)
-		}
+		AppendOidTlvInto(self.buf, oid)
 	}
 
 	/// Appends a canonical DER `OCTET STRING`.
 	pub fun WriteOctetString(self, data: Slice[U8]) {
-		self.buf.AppendSlice(EncodeOctetString(data).AsSlice())
+		AppendTlvInto(self.buf, TAG_OCTET_STRING, data)
 	}
 
 	/// Appends a canonical DER `BIT STRING` (`unusedBits` in `0..=7`).
 	pub fun WriteBitString(self, data: Slice[U8], unusedBits: U8) {
-		self.buf.AppendSlice(EncodeBitString(data, unusedBits).AsSlice())
+		AppendBitStringInto(self.buf, data, unusedBits)
 	}
 
 	/// Appends a canonical DER `UTF8String`.

@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 Pure-Lin, zero-dependency strict ASN.1 DER/PEM codec built around a Flat-Arena TLV representation (`NodeId = I32`), with a built-in OID registry (RSA, ECDSA, Ed25519, **SM2/SM3/SM4**, **ML-KEM**, **ML-DSA**) and Sans-IO X.509 v3 certificate / PKCS#10 CSR support.
 
-- Requires **Lin `>=0.22.0`** ([`github.com/linlang-dev/lin`](https://github.com/linlang-dev/lin))
+- Requires **Lin `>=0.22.0-rc.1`** ([`github.com/linlang-dev/lin`](https://github.com/linlang-dev/lin))
 - Zero external dependencies, zero `unsafe`, zero FFI (pure Lin)
 - Strict DER canonicality enforcement (RFC/ITU-T X.690) with hard pre-allocation budgets (`Asn1Limits`)
 
@@ -14,7 +14,7 @@ Add `asn1` to `lin.toml`:
 
 ```toml
 [dependencies]
-"lin-community/asn1" = "0.1.3"
+"lin-community/asn1" = "0.1.5"
 ```
 
 ## Quick Start
@@ -82,10 +82,10 @@ match asn1.ParseX509Summary(certDer.AsSlice()) {
 | --- | --- |
 | `errors.lin` | `Asn1ErrorKind` (`InvalidDer`, `NonCanonical`, `TrailingBytes`, `InvalidPem`, `InvalidOid`, `LimitExceeded`), `Asn1Error` |
 | `types.lin` | `NodeId` (`I32`), `INVALID_NODE`, `Asn1Limits`, `DerNode`, `DerDoc`, `PemBlock`, `X509Summary` (`subjectCn`, `issuerCn`, `notBeforeSec`, `notAfterSec`, `keyUsageBits`, `sanDns`, `sanIps`, `sigAlgOid`, `spkiDer`, ...), `CsrSummary`, `KU_*` (`KU_DIGITAL_SIGNATURE`..`KU_CRL_SIGN`), `KEY_USAGE_*`, `TAG_*` |
-| `der.lin` | `ParseDer(data: Slice[U8]) -> DerDoc ! Asn1Error`, `ParseDerWithLimits(data, limits)`, `DerBitString`, `DerDoc` accessors (`Encode`, `EncodeNode`, `Content`, `FullBytes`, `Children`, `ChildAt`, `IsContext`, `IsSequence`, `DecodeBool`, `DecodeI64`, `DecodeIntegerBytes`, `DecodeBitString`, `DecodeOctetString`, `DecodeNull`, `DecodeOid`, `DecodeString`, `DecodeTime`) |
-| `der_encode.lin` | `AppendDerLength`, `EncodeTlv`, `EncodeSequence`, `EncodeSet`, `EncodeContext`, `EncodeBool`, `EncodeNull`, `EncodeSignedIntegerBytes`, `EncodeUnsignedIntegerBytes`, `EncodeI64`, `EncodeBitString`, `EncodeOctetString`, `EncodeUtf8String`, `EncodePrintableString`, `EncodeIa5String`, `EncodeUtcTime`, `EncodeGeneralizedTime` |
-| `pem.lin` | `DecodePem(text: String, expectedLabel: String) -> PemBlock ! Asn1Error`, `DecodePemWithLimits`, `DecodeAllPem`, `DecodeAllPemWithLimits`, `EncodePem(label: String, der: Slice[U8]) -> String` |
-| `oid.lin` | `EncodeOid`, `EncodeOidTlv`, `DecodeOid`, `ValidateOidContent`, `OidName`, `OidUsesNullParams`, `OID_*` constants (RSA, ECDSA, Ed25519, X25519, SM2/SM3/SM4, ML-KEM-512/768/1024, ML-DSA-44/65/87, SHA-2, X.509 DN & extensions) |
+| `der.lin` | `ParseDer(data: Slice[U8]) -> DerDoc ! Asn1Error`, `ParseDerWithLimits(data, limits)`, `ValidateDerSlice(data, limits)`, `DerBitString`, `DerDoc` accessors (`Encode`, `EncodeNode`, `Content`, `FullBytes`, `Children`, `ChildAt`, `FirstChild`, `NextSibling`, `ChildCount`, `IntegerSlice`, `OctetStringSlice`, `IsContext`, `IsSequence`, `DecodeBool`, `DecodeI64`, `DecodeIntegerBytes`, `DecodeBitString`, `DecodeOctetString`, `DecodeNull`, `DecodeOid`, `DecodeString`, `DecodeTime`) |
+| `der_encode.lin` | `AppendDerLength`, `AppendTlvInto`, `EncodeTlv`, `EncodeSequence`, `EncodeSet`, `EncodeContext`, `EncodeBool`, `EncodeNull`, `EncodeSignedIntegerBytes`, `EncodeUnsignedIntegerBytes`, `EncodeI64`, `EncodeBitString`, `EncodeOctetString`, `EncodeUtf8String`, `EncodePrintableString`, `EncodeIa5String`, `EncodeUtcTime`, `EncodeGeneralizedTime` |
+| `pem.lin` | `DecodePem(text: String, expectedLabel: String) -> PemBlock ! Asn1Error`, `DecodePemWithLimits`, `DecodePemInto`, `DecodeAllPem`, `DecodeAllPemWithLimits`, `EncodePem(label: String, der: Slice[U8]) -> String` |
+| `oid.lin` | `EncodeOid`, `EncodeOidInto`, `EncodeOidTlv`, `DecodeOid`, `DecodeOidInto`, `ValidateOidContent`, `OidName`, `OidUsesNullParams`, `OID_*` constants (RSA, ECDSA, Ed25519, X25519, SM2/SM3/SM4, ML-KEM-512/768/1024, ML-DSA-44/65/87, SHA-2, X.509 DN & extensions) |
 | `x509.lin` | `ParseX509Summary(der: Slice[U8]) -> X509Summary ! Asn1Error`, `ParseX509SummaryWithLimits`, `ParseCertificateChainPem`, `BuildSelfSignedCertDer` |
 | `csr.lin` | `BuildCsrDer(subjectCn, spkiDer, sigAlgOid, sans, signFn) -> List[U8] ! Asn1Error`, `ParseCsrSummary`, `ParseCsrSummaryWithLimits` |
 
@@ -98,19 +98,22 @@ match asn1.ParseX509Summary(certDer.AsSlice()) {
 
 ## Performance Baselines
 
-Measured with isolated `lin bench 0.20.2` (`aarch64-macos`, `samples=5, warmup=50ms, time=200ms`):
+Measured with `lin bench --opt speed --samples 5 --time 300ms .` on `Lin 0.22.0-rc.1` (`aarch64-macos`, zero `unsafe`, pure Lin):
 
-| Benchmark | Median | +/- | Mean | Throughput | B/op | allocs/op |
+| Benchmark | `0.1.4` Median | `0.1.5` Median | Speedup | Throughput | B/op (`0.1.4 -> 0.1.5`) | allocs/op (`0.1.4 -> 0.1.5`) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchParseCertDer` | 251.2 us | 10.5% | 267.8 us | 1.4 MB/s | 16.1 KB | 183 |
-| `BenchBuildCsrDer` | 186.4 us | 14.5% | 183.9 us | - | 6.8 KB | 100 |
-| `BenchPemDecode` | 72.3 us | 19.6% | 76.5 us | 7.4 MB/s | 2.2 KB | 16 |
-| `BenchOidEncodeDecode` | 24.2 us | 25.7% | 26.8 us | - | 921 B | 26 |
+| `BenchParseCertDer` | 19.7 us | **8.7 us** | **2.26x** | 41.1 MB/s | 14.1 KB -> 5.8 KB | 117 -> 27 |
+| `BenchBuildCsrDer` | 13.8 us | **2.2 us** | **6.27x** | - | 6.8 KB -> 691 B | 101 -> 5 |
+| `BenchPemDecode` | 5.3 us | **3.3 us** | **1.61x** | 161.9 MB/s | 1.8 KB -> 496 B | 9 -> 2 |
+| `BenchOidEncodeDecode` | 1.5 us | **468.1 ns** | **3.20x** | - | 425 B -> 64 B | 10 -> 2 |
+| `BenchPemDecodeInto` | - | **3.1 us** | - | 174.8 MB/s | **0 B** | **0** |
+| `BenchOidEncodeDecodeInto` | - | **401.6 ns** | - | - | **0 B** | **0** |
+| `BenchValidateDerSlice` | - | **973.8 ns** | - | 367.3 MB/s | **0 B** | **0** |
 
 Reproduce locally:
 
 ```bash
-lin bench . --samples 5 --time 200ms
+lin bench --opt speed --samples 5 --time 300ms .
 ```
 
 ## Verification

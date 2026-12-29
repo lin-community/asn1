@@ -537,3 +537,74 @@ fun TestX509AndCsrRoundTrip(t: ^testing.Test) {
 	t.Equal(c.sans[1], "127.0.0.1")
 	AssertBytesEqual(t, c.tbsDer.AsSlice(), capturedTbs.AsSlice(), "CSR tbsDer matches signer input")
 }
+
+@Test
+fun TestZeroAllocIntoApisAndArenaCursor(t: ^testing.Test) {
+	// EncodeOidInto + DecodeOidInto reuse and error rollback
+	let oidBuf = List[U8].WithCapacity(32)
+	oidBuf.Push(0xFFu8)
+	match EncodeOidInto("1.2.bad", oidBuf) {
+		.Ok(_) => t.Fail("expected InvalidOid for 1.2.bad")
+		.Err(e) => AssertErrKind(t, e.kind, .InvalidOid, "EncodeOidInto invalid")
+	}
+	t.Equal(oidBuf.Len(), 1)
+	t.Equal(oidBuf[0], 0xFFu8)
+
+	oidBuf.Clear()
+	let oids: List[String] = [OID_SM2_WITH_SM3, OID_ML_KEM_768, "2.999.123456.7"]
+	let sb = StringBuilder.WithCapacity(48)
+	var oi: I64 = 0
+	for oi < oids.Len() {
+		oidBuf.Clear()
+		_ = t.AssertOk(EncodeOidInto(oids[oi], oidBuf))
+		sb.Clear()
+		_ = t.AssertOk(DecodeOidInto(oidBuf.AsSlice(), sb))
+		t.Equal(sb.Build(), oids[oi])
+		oi += 1
+	}
+
+	// AppendTlvInto + ValidateDerSlice + DerDoc cursor/slice accessors
+	let seqBuf = List[U8].WithCapacity(64)
+	let innerBuf = List[U8].WithCapacity(32)
+	AppendTlvInto(innerBuf, TAG_INTEGER, [0x00u8, 0x80u8])
+	AppendTlvInto(innerBuf, TAG_OCTET_STRING, [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8])
+	AppendTlvInto(seqBuf, TAG_SEQUENCE, innerBuf.AsSlice())
+
+	let rootTag = t.AssertOk(ValidateDerSlice(seqBuf.AsSlice(), Asn1Limits.Default()))
+	t.Equal(rootTag, TAG_SEQUENCE)
+
+	// Trailing garbage rejected by ValidateDerSlice
+	seqBuf.Push(0x00u8)
+	match ValidateDerSlice(seqBuf.AsSlice(), Asn1Limits.Default()) {
+		.Ok(_) => t.Fail("expected TrailingBytes")
+		.Err(e) => AssertErrKind(t, e.kind, .TrailingBytes, "ValidateDerSlice trailing")
+	}
+	_ = seqBuf.Pop()
+
+	let doc = t.AssertOk(ParseDer(seqBuf.AsSlice()))
+	t.Equal(doc.ChildCount(doc.Root()), 2)
+	let c0 = doc.FirstChild(doc.Root())
+	let c1 = doc.NextSibling(c0)
+	t.Assert(c0 != INVALID_NODE && c1 != INVALID_NODE, "valid children")
+	t.Equal(doc.NextSibling(c1), INVALID_NODE)
+	let intSl = t.AssertOk(doc.IntegerSlice(c0))
+	AssertBytesEqual(t, intSl, [0x00u8, 0x80u8], "IntegerSlice")
+	let octSl = t.AssertOk(doc.OctetStringSlice(c1))
+	AssertBytesEqual(t, octSl, [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8], "OctetStringSlice")
+
+	// DecodePemInto buffer reuse + expected label mismatch
+	let certDer = TestMakeSampleCertDer()
+	let pem = EncodePem("CERTIFICATE", certDer.AsSlice())
+	let dst = List[U8].WithCapacity(certDer.Len())
+	let label = t.AssertOk(DecodePemInto(pem, "CERTIFICATE", Asn1Limits.Default(), dst))
+	t.Equal(label, "CERTIFICATE")
+	AssertBytesEqual(t, dst.AsSlice(), certDer.AsSlice(), "DecodePemInto first")
+	// Second call reuses dst cleanly (clears prior bytes).
+	let label2 = t.AssertOk(DecodePemInto(pem, "", Asn1Limits.Default(), dst))
+	t.Equal(label2, "CERTIFICATE")
+	AssertBytesEqual(t, dst.AsSlice(), certDer.AsSlice(), "DecodePemInto reuse")
+	match DecodePemInto(pem, "PRIVATE KEY", Asn1Limits.Default(), dst) {
+		.Ok(_) => t.Fail("expected InvalidPem on label mismatch")
+		.Err(e) => AssertErrKind(t, e.kind, .InvalidPem, "DecodePemInto label mismatch")
+	}
+}

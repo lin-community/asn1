@@ -16,202 +16,138 @@ pub fun BuildCsrDer(
 	sans: List[String],
 	signFn: (Slice[U8]) -> List[U8] ! String,
 ) -> List[U8] ! Asn1Error {
-	// Strictly validate that spkiDer is a canonical DER SEQUENCE with no trailing bytes.
-	let spkiDoc = match ParseDer(spkiDer) {
-		.Ok(d) => d
-		.Err(e) => {
-			return .Err(e)
-		}
-	}
-	if !spkiDoc.IsSequence(spkiDoc.root) {
+	// Strictly validate that spkiDer is a canonical DER SEQUENCE with no trailing bytes (zero allocs).
+	let rootTag = try ValidateDerSlice(spkiDer, Asn1Limits.Default())
+	if rootTag != TAG_SEQUENCE {
 		return .Err(Asn1Error.New(.InvalidDer, "spkiDer must be a DER SEQUENCE"))
 	}
-	let sigAlg = match EncodeAlgorithmIdentifier(sigAlgOid) {
-		.Ok(v) => v
-		.Err(e) => {
-			return .Err(e)
-		}
-	}
-	let ver = EncodeI64(0)
-	let subject = match EncodeNameWithCn(subjectCn) {
-		.Ok(v) => v
-		.Err(e) => {
-			return .Err(e)
-		}
-	}
-	let attrsBody = List[U8].WithCapacity(64)
+	// Validate sigAlgOid up front by encoding AlgorithmIdentifier into a small stack-sized buffer?
+	// Better: encode CRI directly in one single List[U8], then CSR in one single List[U8].
+	let criDer = List[U8].WithCapacity(spkiDer.Len() + subjectCn.Len() + sans.Len() * 24 + 96)
+	let criStart = BeginTlvInPlace(criDer, TAG_SEQUENCE)
+	AppendI64Into(criDer, 0)
+	try AppendNameWithCnInto(criDer, subjectCn)
+	criDer.AppendSlice(spkiDer)
+	let attrsStart = BeginTlvInPlace(criDer, TAG_CLASS_CONTEXT | TAG_CONSTRUCTED | 0u8)
 	if sans.Len() > 0 {
-		let sanExt = match EncodeSanExtension(sans) {
-			.Ok(v) => v
-			.Err(e) => {
-				return .Err(e)
-			}
-		}
-		let extsSeq = EncodeSequence(sanExt.AsSlice())
-		let reqOid = match EncodeOidTlv(OID_EXTENSION_REQUEST) {
-			.Ok(v) => v
-			.Err(e) => {
-				return .Err(e)
-			}
-		}
-		let attrValSet = EncodeSet(extsSeq.AsSlice())
-		let attrBody = List[U8].WithCapacity(reqOid.Len() + attrValSet.Len())
-		AppendBytesTo(attrBody, reqOid.AsSlice())
-		AppendBytesTo(attrBody, attrValSet.AsSlice())
-		let attrSeq = EncodeSequence(attrBody.AsSlice())
-		AppendBytesTo(attrsBody, attrSeq.AsSlice())
+		let attrSeqStart = BeginTlvInPlace(criDer, TAG_SEQUENCE)
+		// OID_EXTENSION_REQUEST (1.2.840.113549.1.9.14) = 06 09 2A 86 48 86 F7 0D 01 09 0E
+		criDer.Push(TAG_OID)
+		criDer.Push(9u8)
+		criDer.Push(0x2Au8)
+		criDer.Push(0x86u8)
+		criDer.Push(0x48u8)
+		criDer.Push(0x86u8)
+		criDer.Push(0xF7u8)
+		criDer.Push(0x0Du8)
+		criDer.Push(0x01u8)
+		criDer.Push(0x09u8)
+		criDer.Push(0x0Eu8)
+		let attrSetStart = BeginTlvInPlace(criDer, TAG_SET)
+		let extsSeqStart = BeginTlvInPlace(criDer, TAG_SEQUENCE)
+		try AppendSanExtensionInto(criDer, sans)
+		EndTlvInPlace(criDer, extsSeqStart)
+		EndTlvInPlace(criDer, attrSetStart)
+		EndTlvInPlace(criDer, attrSeqStart)
 	}
-	let attrsCtx = EncodeContext(0, attrsBody.AsSlice())
-	let criBody = List[U8].WithCapacity(ver.Len() + subject.Len() + spkiDer.Len() + attrsCtx.Len())
-	AppendBytesTo(criBody, ver.AsSlice())
-	AppendBytesTo(criBody, subject.AsSlice())
-	AppendBytesTo(criBody, spkiDer)
-	AppendBytesTo(criBody, attrsCtx.AsSlice())
-	let criDer = EncodeSequence(criBody.AsSlice())
+	EndTlvInPlace(criDer, attrsStart)
+	EndTlvInPlace(criDer, criStart)
+
+	let out = List[U8].WithCapacity(criDer.Len() + 128)
+	let csrStart = BeginTlvInPlace(out, TAG_SEQUENCE)
+	out.AppendSlice(criDer.AsSlice())
+	try AppendAlgorithmIdentifierInto(out, sigAlgOid)
 	let sigRaw = match signFn(criDer.AsSlice()) {
 		.Ok(s) => s
 		.Err(msg) => {
 			return .Err(Asn1Error.New(.InvalidDer, "CSR sign callback failed: " + msg))
 		}
 	}
-	let sigBits = EncodeBitString(sigRaw.AsSlice(), 0u8)
-	let csrBody = List[U8].WithCapacity(criDer.Len() + sigAlg.Len() + sigBits.Len())
-	AppendBytesTo(csrBody, criDer.AsSlice())
-	AppendBytesTo(csrBody, sigAlg.AsSlice())
-	AppendBytesTo(csrBody, sigBits.AsSlice())
-	.Ok(EncodeSequence(csrBody.AsSlice()))
+	AppendBitStringInto(out, sigRaw.AsSlice(), 0u8)
+	EndTlvInPlace(out, csrStart)
+	.Ok(out)
 }
 
 /// Strictly parses a DER-encoded PKCS#10 CSR into `CsrSummary`.
 pub fun ParseCsrSummaryWithLimits(der: Slice[U8], limits: Asn1Limits) -> CsrSummary ! Asn1Error {
-	let doc = match ParseDerWithLimits(der, limits) {
-		.Ok(d) => d
-		.Err(e) => {
-			return .Err(e)
-		}
-	}
+	let doc = try ParseDerWithLimits(der, limits)
 	if !doc.IsSequence(doc.root) {
 		return .Err(Asn1Error.New(.InvalidDer, "PKCS#10 CSR must be SEQUENCE"))
 	}
-	let top = doc.Children(doc.root)
-	if top.Len() != 3 {
+	if doc.ChildCount(doc.root) != 3 {
 		return .Err(Asn1Error.New(.InvalidDer, "PKCS#10 CSR must contain 3 elements"))
 	}
-	let criId = top[0]
+	let criId = doc.FirstChild(doc.root)
+	let sigAlgNode = doc.NextSibling(criId)
+	let sigBitsNode = doc.NextSibling(sigAlgNode)
 	if !doc.IsSequence(criId) {
 		return .Err(Asn1Error.New(.InvalidDer, "CertificationRequestInfo must be SEQUENCE"))
 	}
-	let sigAlg = match ParseAlgId(doc, top[1]) {
-		.Ok(v) => v
-		.Err(e) => {
-			return .Err(e)
-		}
-	}
+	let sigAlg = try ParseAlgId(doc, sigAlgNode)
 	let sigAlgOid = sigAlg.oid
-	let sigBits = match doc.DecodeBitString(top[2]) {
-		.Ok(v) => v
-		.Err(e) => {
-			return .Err(e)
-		}
-	}
-	let criParts = doc.Children(criId)
-	if criParts.Len() < 4 {
+	let sigBits = try doc.DecodeBitString(sigBitsNode)
+	if doc.ChildCount(criId) < 4 {
 		return .Err(Asn1Error.New(.InvalidDer, "CertificationRequestInfo must contain 4 fields"))
 	}
-	let version = match doc.DecodeI64(criParts[0]) {
-		.Ok(v) => v
-		.Err(e) => {
-			return .Err(e)
-		}
-	}
+	let verNode = doc.FirstChild(criId)
+	let subjNode = doc.NextSibling(verNode)
+	let spkiId = doc.NextSibling(subjNode)
+	let attrsId = doc.NextSibling(spkiId)
+	let version = try doc.DecodeI64(verNode)
 	if version != 0 {
 		return .Err(Asn1Error.New(.InvalidDer, "PKCS#10 CSR version must be 0"))
 	}
-	let subjectCn = match ExtractCnFromName(doc, criParts[1]) {
-		.Ok(v) => v
-		.Err(e) => {
-			return .Err(e)
-		}
-	}
-	let spkiId = criParts[2]
+	let subjectCn = try ExtractCnFromName(doc, subjNode)
 	if !doc.IsSequence(spkiId) {
 		return .Err(Asn1Error.New(.InvalidDer, "CSR SubjectPublicKeyInfo must be SEQUENCE"))
 	}
-	let spkiParts = doc.Children(spkiId)
-	if spkiParts.Len() != 2 {
+	if doc.ChildCount(spkiId) != 2 {
 		return .Err(Asn1Error.New(.InvalidDer, "CSR SubjectPublicKeyInfo must contain 2 fields"))
 	}
-	let pubAlg = match ParseAlgId(doc, spkiParts[0]) {
-		.Ok(v) => v
-		.Err(e) => {
-			return .Err(e)
-		}
-	}
+	let pubAlg = try ParseAlgId(doc, doc.FirstChild(spkiId))
 	let pubAlgOid = pubAlg.oid
 	let pubCurveOid = pubAlg.paramOid
 	let sans: List[String] = []
-	let attrsId = criParts[3]
 	if !doc.IsContext(attrsId, 0u64) {
 		return .Err(Asn1Error.New(.InvalidDer, "CSR attributes must be tagged [0]"))
 	}
-	let attrs = doc.Children(attrsId)
-	var ai: I64 = 0
-	for ai < attrs.Len() {
-		let attr = attrs[ai]
-		if !doc.IsSequence(attr) {
-			ai += 1
+	var attr = doc.FirstChild(attrsId)
+	for attr != INVALID_NODE {
+		if !doc.IsSequence(attr) || doc.ChildCount(attr) != 2 {
+			attr = doc.NextSibling(attr)
 			continue
 		}
-		let ap = doc.Children(attr)
-		if ap.Len() != 2 {
-			ai += 1
-			continue
-		}
-		let aOid = match doc.DecodeOid(ap[0]) {
-			.Ok(v) => v
-			.Err(e) => {
-				return .Err(e)
-			}
-		}
+		let aOidNode = doc.FirstChild(attr)
+		let aValNode = doc.NextSibling(aOidNode)
+		let aOid = try doc.DecodeOid(aOidNode)
 		if aOid == OID_EXTENSION_REQUEST {
-			let setItems = doc.Children(ap[1])
-			var si: I64 = 0
-			for si < setItems.Len() {
-				if doc.IsSequence(setItems[si]) {
-					let exts = doc.Children(setItems[si])
-					var xi: I64 = 0
-					for xi < exts.Len() {
-						let ep = doc.Children(exts[xi])
-						if ep.Len() >= 2 {
-							let extOid = match doc.DecodeOid(ep[0]) {
-								.Ok(v) => v
-								.Err(e) => {
-									return .Err(e)
-								}
-							}
+			var setItem = doc.FirstChild(aValNode)
+			for setItem != INVALID_NODE {
+				if doc.IsSequence(setItem) {
+					var ext = doc.FirstChild(setItem)
+					for ext != INVALID_NODE {
+						let epCount = doc.ChildCount(ext)
+						if epCount >= 2 {
+							let ep0 = doc.FirstChild(ext)
+							let ep1 = doc.NextSibling(ep0)
+							let extOid = try doc.DecodeOid(ep0)
 							if extOid == OID_SUBJECT_ALT_NAME {
-								let valIdx: I64 = if ep.Len() == 3 { 2 } else { 1 }
-								let oct = match doc.DecodeOctetString(ep[valIdx]) {
-									.Ok(v) => v
-									.Err(e) => {
-										return .Err(e)
-									}
+								let valNode = if epCount == 3 {
+									doc.NextSibling(ep1)
+								} else {
+									ep1
 								}
-								match ParseSanValue(oct.AsSlice(), limits, sans) {
-									.Ok(_) => {}
-									.Err(e) => {
-										return .Err(e)
-									}
-								}
+								let oct = try doc.OctetStringSlice(valNode)
+								try ParseSanValue(oct, limits, sans)
 							}
 						}
-						xi += 1
+						ext = doc.NextSibling(ext)
 					}
 				}
-				si += 1
+				setItem = doc.NextSibling(setItem)
 			}
 		}
-		ai += 1
+		attr = doc.NextSibling(attr)
 	}
 	.Ok(CsrSummary{
 		version: version
