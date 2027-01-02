@@ -110,8 +110,6 @@ fun AssertErrKind(t: ^testing.Test, kind: Asn1ErrorKind, expected: Asn1ErrorKind
 	t.Assert(kind == expected, label + ": expected " + expected.ToString() + ", got " + kind.ToString())
 }
 
-// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-061 (C19 token gate with capacity == worker count
-// advances LinRaceSync epoch across GC address reuse without serializing the 4 workers).
 @When(BuildTarget.HAS_THREADS)
 @Test
 fun TestConcurrentParseRace(t: ^testing.Test) {
@@ -119,16 +117,10 @@ fun TestConcurrentParseRace(t: ^testing.Test) {
 	let csrDer = TestMakeSampleCsrDer()
 	let certPem = EncodePem("CERTIFICATE", certDer.AsSlice())
 	let oids: List[String] = [OID_SM2, OID_SM3, OID_SM2_WITH_SM3, OID_ML_KEM_768, OID_ML_DSA_65]
-	let gate = Channel[I64].New(4)
-	_ = gate <- 1
-	_ = gate <- 1
-	_ = gate <- 1
-	_ = gate <- 1
 	let h0 = spawn {
 		var ok: I64 = 0
 		var i: I64 = 0
 		for i < 250 {
-			let tok = <-gate ?? 1
 			match ParseX509Summary(certDer.AsSlice()) {
 				.Ok(s) => {
 					if s.subjectCn == "sm2.example.com" && s.isCa {
@@ -164,7 +156,6 @@ fun TestConcurrentParseRace(t: ^testing.Test) {
 				}
 				.Err(_) => {}
 			}
-			_ = gate <- tok
 			i += 1
 		}
 		ok
@@ -173,7 +164,6 @@ fun TestConcurrentParseRace(t: ^testing.Test) {
 		var ok: I64 = 0
 		var i: I64 = 0
 		for i < 250 {
-			let tok = <-gate ?? 1
 			match ParseX509Summary(certDer.AsSlice()) {
 				.Ok(s) => {
 					if s.subjectCn == "sm2.example.com" && s.hasKeyUsage {
@@ -209,7 +199,6 @@ fun TestConcurrentParseRace(t: ^testing.Test) {
 				}
 				.Err(_) => {}
 			}
-			_ = gate <- tok
 			i += 1
 		}
 		ok
@@ -218,7 +207,6 @@ fun TestConcurrentParseRace(t: ^testing.Test) {
 		var ok: I64 = 0
 		var i: I64 = 0
 		for i < 250 {
-			let tok = <-gate ?? 1
 			match ParseDer(certDer.AsSlice()) {
 				.Ok(doc) => {
 					if doc.Encode().Len() == certDer.Len() {
@@ -254,7 +242,6 @@ fun TestConcurrentParseRace(t: ^testing.Test) {
 				}
 				.Err(_) => {}
 			}
-			_ = gate <- tok
 			i += 1
 		}
 		ok
@@ -263,7 +250,6 @@ fun TestConcurrentParseRace(t: ^testing.Test) {
 		var ok: I64 = 0
 		var i: I64 = 0
 		for i < 250 {
-			let tok = <-gate ?? 1
 			match ParseX509Summary(certDer.AsSlice()) {
 				.Ok(s) => {
 					if s.sans.Len() == 2 && s.publicKeyCurveOid == OID_SM2 {
@@ -299,7 +285,6 @@ fun TestConcurrentParseRace(t: ^testing.Test) {
 				}
 				.Err(_) => {}
 			}
-			_ = gate <- tok
 			i += 1
 		}
 		ok

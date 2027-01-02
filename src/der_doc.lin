@@ -1,0 +1,314 @@
+//! `DerDoc` flat-arena accessors and primitive DER decoders.
+
+def DerDoc {
+	/// Returns the number of TLV nodes stored in the arena.
+	pub fun NodeCount(self) -> I64 {
+		self.nodes.Len()
+	}
+
+	/// Returns the root node identifier.
+	pub fun Root(self) -> NodeId {
+		self.root
+	}
+
+	/// Returns the `DerNode` for `id`, or `.None` if out of bounds.
+	pub fun Node(self, id: NodeId) -> ?DerNode {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .None
+		}
+		.Some(self.nodes[id as I64])
+	}
+
+	/// Returns the zero-copy content byte slice of node `id`.
+	pub fun Content(self, id: NodeId) -> Slice[U8] {
+		let n = self.nodes[id as I64]
+		self.bytes.AsSlice()[n.contentStart..n.contentEnd]
+	}
+
+	/// Returns the zero-copy full TLV byte slice (tag + length + content) of node `id`.
+	pub fun FullBytes(self, id: NodeId) -> Slice[U8] {
+		let n = self.nodes[id as I64]
+		self.bytes.AsSlice()[n.headerStart..n.contentEnd]
+	}
+
+	/// Returns a fresh copy of the full canonical DER encoding of the document.
+	pub fun Encode(self) -> List[U8] {
+		let out = List[U8].WithCapacity(self.bytes.Len())
+		AppendSlice(out, self.bytes.AsSlice())
+		out
+	}
+
+	/// Returns a fresh copy of the full DER TLV encoding of node `id`.
+	pub fun EncodeNode(self, id: NodeId) -> List[U8] {
+		let s = self.FullBytes(id)
+		let out = List[U8].WithCapacity(s.Len())
+		AppendSlice(out, s)
+		out
+	}
+
+	/// Returns the first direct child node id of `id`, or `INVALID_NODE`.
+	@NoGC
+	pub fun FirstChild(self, id: NodeId) -> NodeId {
+		self.nodes[id as I64].firstChild
+	}
+
+	/// Returns the next sibling node id of `id`, or `INVALID_NODE`.
+	@NoGC
+	pub fun NextSibling(self, id: NodeId) -> NodeId {
+		self.nodes[id as I64].nextSibling
+	}
+
+	/// Returns the number of direct children of `id`.
+	@NoGC
+	pub fun ChildCount(self, id: NodeId) -> I64 {
+		self.nodes[id as I64].childCount as I64
+	}
+
+	/// Zero-copy universal `INTEGER` content slice (minimal two's-complement bytes).
+	pub fun IntegerSlice(self, id: NodeId) -> Slice[U8] ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 2u64 {
+			return .Err(Asn1Error.At(.InvalidDer, "expected INTEGER", n.headerStart))
+		}
+		.Ok(self.bytes.AsSlice()[n.contentStart..n.contentEnd])
+	}
+
+	/// Zero-copy universal `OCTET STRING` content slice.
+	pub fun OctetStringSlice(self, id: NodeId) -> Slice[U8] ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 4u64 {
+			return .Err(Asn1Error.At(.InvalidDer, "expected OCTET STRING", n.headerStart))
+		}
+		.Ok(self.bytes.AsSlice()[n.contentStart..n.contentEnd])
+	}
+
+	/// Returns the direct child node identifiers of node `id`.
+	pub fun Children(self, id: NodeId) -> List[NodeId] {
+		let n = self.nodes[id as I64]
+		let out = List[NodeId].WithCapacity(n.childCount as I64)
+		var cur = n.firstChild
+		for cur != INVALID_NODE {
+			out.Push(cur)
+			cur = self.nodes[cur as I64].nextSibling
+		}
+		out
+	}
+
+	/// Returns the `index`-th direct child of `id`, or `.None`.
+	pub fun ChildAt(self, id: NodeId, index: I64) -> ?NodeId {
+		if index < 0 {
+			return .None
+		}
+		var cur = self.nodes[id as I64].firstChild
+		var i: I64 = 0
+		for cur != INVALID_NODE {
+			if i == index {
+				return .Some(cur)
+			}
+			cur = self.nodes[cur as I64].nextSibling
+			i += 1
+		}
+		.None
+	}
+
+	/// Returns true when node `id` is a context-specific tag `[num]`.
+	pub fun IsContext(self, id: NodeId, num: U64) -> Bool {
+		let n = self.nodes[id as I64]
+		n.tagClass == TAG_CLASS_CONTEXT && n.tagNumber == num
+	}
+
+	/// Returns true when node `id` is a universal `SEQUENCE`.
+	pub fun IsSequence(self, id: NodeId) -> Bool {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return false
+		}
+		let n = self.nodes[id as I64]
+		n.tagClass == TAG_CLASS_UNIVERSAL && n.constructed && n.tagNumber == 16u64
+	}
+
+	/// Returns true when node `id` is a universal `SET`.
+	pub fun IsSet(self, id: NodeId) -> Bool {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return false
+		}
+		let n = self.nodes[id as I64]
+		n.tagClass == TAG_CLASS_UNIVERSAL && n.constructed && n.tagNumber == 17u64
+	}
+
+	/// Returns true when node `id` has universal tag number `tagNum`.
+	pub fun IsUniversal(self, id: NodeId, tagNum: U64) -> Bool {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return false
+		}
+		let n = self.nodes[id as I64]
+		n.tagClass == TAG_CLASS_UNIVERSAL && n.tagNumber == tagNum
+	}
+
+	/// Decodes a universal `BOOLEAN` node.
+	pub fun DecodeBool(self, id: NodeId) -> Bool ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 1u64 {
+			return .Err(Asn1Error.At(.InvalidDer, "expected BOOLEAN", n.headerStart))
+		}
+		.Ok(self.bytes[n.contentStart] == 0xFFu8)
+	}
+
+	/// Decodes a universal `INTEGER` node as an `I64`.
+	pub fun DecodeI64(self, id: NodeId) -> I64 ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 2u64 {
+			return .Err(Asn1Error.At(.InvalidDer, "expected INTEGER", n.headerStart))
+		}
+		let len = n.contentEnd - n.contentStart
+		if len > 8 {
+			return .Err(Asn1Error.At(.LimitExceeded, "INTEGER exceeds I64 range", n.headerStart))
+		}
+		let first = self.bytes[n.contentStart]
+		var acc: U64 = if (first & 0x80u8) != 0u8 {
+			0xFFFFFFFFFFFFFFFFu64
+		} else {
+			0u64
+		}
+		var i = n.contentStart
+		for i < n.contentEnd {
+			acc = (acc << 8) | (self.bytes[i] as U64)
+			i += 1
+		}
+		.Ok(acc as I64)
+	}
+
+	/// Decodes a universal `INTEGER` node as raw minimal two's-complement bytes.
+	pub fun DecodeIntegerBytes(self, id: NodeId) -> List[U8] ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 2u64 {
+			return .Err(Asn1Error.At(.InvalidDer, "expected INTEGER", n.headerStart))
+		}
+		let out = List[U8].WithCapacity(n.contentEnd - n.contentStart)
+		AppendSlice(out, self.bytes.AsSlice()[n.contentStart..n.contentEnd])
+		.Ok(out)
+	}
+
+	/// Decodes a universal `BIT STRING` node into unused bit count and payload bytes.
+	pub fun DecodeBitString(self, id: NodeId) -> DerBitString ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 3u64 {
+			return .Err(Asn1Error.At(.InvalidDer, "expected BIT STRING", n.headerStart))
+		}
+		let unused = self.bytes[n.contentStart]
+		let payload = self.bytes.AsSlice()[n.contentStart + 1..n.contentEnd]
+		let out = List[U8].WithCapacity(payload.Len())
+		AppendSlice(out, payload)
+		.Ok(DerBitString{ unusedBits: unused; data: out })
+	}
+
+	/// Decodes a universal `OCTET STRING` node into owned bytes.
+	pub fun DecodeOctetString(self, id: NodeId) -> List[U8] ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 4u64 {
+			return .Err(Asn1Error.At(.InvalidDer, "expected OCTET STRING", n.headerStart))
+		}
+		let out = List[U8].WithCapacity(n.contentEnd - n.contentStart)
+		AppendSlice(out, self.bytes.AsSlice()[n.contentStart..n.contentEnd])
+		.Ok(out)
+	}
+
+	/// Validates that node `id` is a universal `NULL`.
+	pub fun DecodeNull(self, id: NodeId) -> Unit ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 5u64 {
+			return .Err(Asn1Error.At(.InvalidDer, "expected NULL", n.headerStart))
+		}
+		.Ok(.())
+	}
+
+	/// Decodes a universal `OBJECT IDENTIFIER` node into dotted string notation.
+	pub fun DecodeOid(self, id: NodeId) -> String ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || n.tagNumber != 6u64 {
+			return .Err(Asn1Error.At(.InvalidDer, "expected OBJECT IDENTIFIER", n.headerStart))
+		}
+		DecodeOid(self.bytes.AsSlice()[n.contentStart..n.contentEnd])
+	}
+
+	/// Decodes a DER string node (`UTF8String`, `PrintableString`, `T61String`, `IA5String`, `BMPString`).
+	pub fun DecodeString(self, id: NodeId) -> String ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed {
+			return .Err(Asn1Error.At(.InvalidDer, "expected primitive string", n.headerStart))
+		}
+		let t = n.tagNumber
+		if t == 12u64 || t == 19u64 || t == 20u64 || t == 22u64 {
+			return .Ok(String.FromBytes(self.bytes.AsSlice()[n.contentStart..n.contentEnd]))
+		}
+		if t == 30u64 {
+			// BMPString is big-endian UCS-2 (no UTF-16 surrogates).
+			let len = n.contentEnd - n.contentStart
+			if (len & 1) != 0 {
+				return .Err(Asn1Error.At(.InvalidDer, "BMPString has odd byte length", n.contentStart))
+			}
+			let out = List[U8].WithCapacity(len)
+			var i = n.contentStart
+			for i < n.contentEnd {
+				let cp = ((self.bytes[i] as I64) << 8) | (self.bytes[i + 1] as I64)
+				if cp >= 0xD800 && cp <= 0xDFFF {
+					return .Err(Asn1Error.At(.InvalidDer, "BMPString contains invalid UTF-16 surrogate", i))
+				}
+				if cp < 0x80 {
+					out.Push(cp as U8)
+				} else if cp < 0x800 {
+					out.Push((0xC0 | (cp >> 6)) as U8)
+					out.Push((0x80 | (cp & 0x3F)) as U8)
+				} else {
+					out.Push((0xE0 | (cp >> 12)) as U8)
+					out.Push((0x80 | ((cp >> 6) & 0x3F)) as U8)
+					out.Push((0x80 | (cp & 0x3F)) as U8)
+				}
+				i += 2
+			}
+			return .Ok(String.FromBytes(out.AsSlice()))
+		}
+		.Err(Asn1Error.At(.InvalidDer, "unsupported string tag", n.headerStart))
+	}
+
+	/// Decodes a `UTCTime` or `GeneralizedTime` node into its raw ASCII timestamp string.
+	pub fun DecodeTime(self, id: NodeId) -> String ! Asn1Error {
+		if id < 0i32 || id as I64 >= self.nodes.Len() {
+			return .Err(Asn1Error.New(.InvalidDer, "invalid node id"))
+		}
+		let n = self.nodes[id as I64]
+		if n.tagClass != TAG_CLASS_UNIVERSAL || n.constructed || (n.tagNumber != 23u64 && n.tagNumber != 24u64) {
+			return .Err(Asn1Error.At(.InvalidDer, "expected UTCTime or GeneralizedTime", n.headerStart))
+		}
+		.Ok(String.FromBytes(self.bytes.AsSlice()[n.contentStart..n.contentEnd]))
+	}
+}

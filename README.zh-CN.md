@@ -4,7 +4,7 @@
 
 纯 Lin、零依赖的严格 ASN.1 DER/PEM 编解码器，采用扁平 Arena TLV（`NodeId = I32`）存储，内置常用 OID 注册表（RSA、ECDSA、Ed25519、**SM2/SM3/SM4**、**ML-KEM**、**ML-DSA**），并提供 Sans-IO 的 X.509 v3 证书摘要解析与 PKCS#10 CSR 构建能力。
 
-- 最低要求：**Lin `>=0.22.0-rc.1`**（[`github.com/linlang-dev/lin`](https://github.com/linlang-dev/lin)）
+- 最低要求：**Lin `>=0.22.0`**（[`github.com/linlang-dev/lin`](https://github.com/linlang-dev/lin)）
 - 零外部依赖、零 `unsafe`、零 FFI（纯 Lin）
 - 严格遵守 DER 规范性（X.690），并提供分配前硬预算（`Asn1Limits`）
 
@@ -14,7 +14,7 @@
 
 ```toml
 [dependencies]
-"lin-community/asn1" = "0.1.5"
+"lin-community/asn1" = ">=0.1.7"
 ```
 
 ## 快速上手
@@ -82,8 +82,10 @@ match asn1.ParseX509Summary(certDer.AsSlice()) {
 | --- | --- |
 | `errors.lin` | `Asn1ErrorKind`（`InvalidDer`、`NonCanonical`、`TrailingBytes`、`InvalidPem`、`InvalidOid`、`LimitExceeded`）、`Asn1Error` |
 | `types.lin` | `NodeId`（`I32`）、`INVALID_NODE`、`Asn1Limits`、`DerNode`、`DerDoc`、`PemBlock`、`X509Summary`（`subjectCn`、`issuerCn`、`notBeforeSec`、`notAfterSec`、`keyUsageBits`、`sanDns`、`sanIps`、`sigAlgOid`、`spkiDer` 等）、`CsrSummary`、`KU_*`（`KU_DIGITAL_SIGNATURE`..`KU_CRL_SIGN`）、`KEY_USAGE_*`、`TAG_*` |
-| `der.lin` | `ParseDer(data: Slice[U8]) -> DerDoc ! Asn1Error`、`ParseDerWithLimits(data, limits)`、`ValidateDerSlice(data, limits)`、`DerBitString`、`DerDoc` 方法（`Encode`、`EncodeNode`、`Content`、`FullBytes`、`Children`、`ChildAt`、`FirstChild`、`NextSibling`、`ChildCount`、`IntegerSlice`、`OctetStringSlice`、`IsContext`、`IsSequence`、`DecodeBool`、`DecodeI64`、`DecodeIntegerBytes`、`DecodeBitString`、`DecodeOctetString`、`DecodeNull`、`DecodeOid`、`DecodeString`、`DecodeTime`） |
+| `der.lin` | `ParseDer(data: Slice[U8]) -> DerDoc ! Asn1Error`、`ParseDerWithLimits(data, limits)`、`ValidateDerSlice(data, limits)`、`DerBitString` |
+| `der_doc.lin` | `DerDoc` 方法（`Encode`、`EncodeNode`、`Content`、`FullBytes`、`Children`、`ChildAt`、`FirstChild`、`NextSibling`、`ChildCount`、`IntegerSlice`、`OctetStringSlice`、`IsContext`、`IsSequence`、`DecodeBool`、`DecodeI64`、`DecodeIntegerBytes`、`DecodeBitString`、`DecodeOctetString`、`DecodeNull`、`DecodeOid`、`DecodeString`、`DecodeTime`） |
 | `der_encode.lin` | `AppendDerLength`、`AppendTlvInto`、`EncodeTlv`、`EncodeSequence`、`EncodeSet`、`EncodeContext`、`EncodeBool`、`EncodeNull`、`EncodeSignedIntegerBytes`、`EncodeUnsignedIntegerBytes`、`EncodeI64`、`EncodeBitString`、`EncodeOctetString`、`EncodeUtf8String`、`EncodePrintableString`、`EncodeIa5String`、`EncodeUtcTime`、`EncodeGeneralizedTime` |
+| `der_builder.lin` | `DerBuilder`、`Pkcs8PrivateKeyInfo`、`EncodePkcs8PrivateKeyDer`、`ParsePkcs8PrivateKeyDer`、`ParsePkcs8PrivateKeyDerWithLimits` |
 | `pem.lin` | `DecodePem(text: String, expectedLabel: String) -> PemBlock ! Asn1Error`、`DecodePemWithLimits`、`DecodePemInto`、`DecodeAllPem`、`DecodeAllPemWithLimits`、`EncodePem(label: String, der: Slice[U8]) -> String` |
 | `oid.lin` | `EncodeOid`、`EncodeOidInto`、`EncodeOidTlv`、`DecodeOid`、`DecodeOidInto`、`ValidateOidContent`、`OidName`、`OidUsesNullParams`、`OID_*` 常量（RSA、ECDSA、Ed25519、X25519、SM2/SM3/SM4、ML-KEM-512/768/1024、ML-DSA-44/65/87、SHA-2、X.509 DN 与扩展） |
 | `x509.lin` | `ParseX509Summary(der: Slice[U8]) -> X509Summary ! Asn1Error`、`ParseX509SummaryWithLimits`、`ParseCertificateChainPem`、`BuildSelfSignedCertDer` |
@@ -98,30 +100,31 @@ match asn1.ParseX509Summary(certDer.AsSlice()) {
 
 ## 性能基准
 
-在 `Lin 0.22.0-rc.1`（`aarch64-macos`，`--opt speed --samples 5 --time 300ms`，零 `unsafe` 纯 Lin）下实测：
+在 `Lin 0.22.0`（`aarch64-macos`，`--opt speed --time 100ms --samples 3`，零 `unsafe` 纯 Lin）下实测：
 
-| 基准测试 | `0.1.4` 中位数 | `0.1.5` 中位数 | 加速比 | 吞吐量 | B/op (`0.1.4 -> 0.1.5`) | allocs/op (`0.1.4 -> 0.1.5`) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchParseCertDer` | 19.7 us | **8.7 us** | **2.26x** | 41.1 MB/s | 14.1 KB -> 5.8 KB | 117 -> 27 |
-| `BenchBuildCsrDer` | 13.8 us | **2.2 us** | **6.27x** | - | 6.8 KB -> 691 B | 101 -> 5 |
-| `BenchPemDecode` | 5.3 us | **3.3 us** | **1.61x** | 161.9 MB/s | 1.8 KB -> 496 B | 9 -> 2 |
-| `BenchOidEncodeDecode` | 1.5 us | **468.1 ns** | **3.20x** | - | 425 B -> 64 B | 10 -> 2 |
-| `BenchPemDecodeInto` | - | **3.1 us** | - | 174.8 MB/s | **0 B** | **0** |
-| `BenchOidEncodeDecodeInto` | - | **401.6 ns** | - | - | **0 B** | **0** |
-| `BenchValidateDerSlice` | - | **973.8 ns** | - | 367.3 MB/s | **0 B** | **0** |
+| 基准测试 | `0.1.7` 中位数 | 吞吐量 | B/op | allocs/op |
+| --- | ---: | ---: | ---: | ---: |
+| `BenchParseCertDer` | **10.3 us** (`-7.6%`) | 34.8 MB/s | 5.8 KB | 27 |
+| `BenchBuildCsrDer` | **3.4 us** | - | 688 B | 5 |
+| `BenchPemDecode` | **4.4 us** | 122.9 MB/s | 483 B | 2 |
+| `BenchOidEncodeDecode` | **552.9 ns** | - | 65 B | 2 |
+| `BenchPemDecodeInto` | **3.8 us** (`-14.7%`) | 140.6 MB/s | **0 B** | **0** |
+| `BenchOidEncodeDecodeInto` | **517.1 ns** (`-9.0%`) | - | **0 B** | **0** |
+| `BenchValidateDerSlice` | **1.3 us** (`-2.4%`) | 284.6 MB/s | **0 B** | **0** |
 
 本地复现：
 
 ```bash
-lin bench --opt speed --samples 5 --time 300ms .
+lin bench --opt speed --time 100ms --samples 3 .
 ```
 
 ## 验证命令
 
 ```bash
 lin fmt --check .
-lin check --deny-warnings .
+lin check --deny-warnings --include-tests .
 lin test --no-cache -v .
+lin test --no-cache --opt speed -v .
 lin test --no-cache --race -v .
 ```
 
@@ -132,7 +135,6 @@ lin test --no-cache --race -v .
 - `EncodeOid` / `DecodeOid` 支持可放入 `U64` 的弧值（超出 `U64` 时返回 `.InvalidOid`）。
 - `BMPString` 解码覆盖 UCS-2 码点（1–3 字节 UTF-8），暂不包含 UTF-16 代理对解码。
 - `BuildSelfSignedCertDer` / `BuildCsrDer` 不内置私钥签名实现，由调用方注入 `signFn` 回调。
-- `TestConcurrentParseRace` 使用容量等于协程数的 `Channel[I64].New(4)` 令牌闸门（不串行化并发）以稳定 `--race` 并发压力测试。
 
 ## 许可证
 
